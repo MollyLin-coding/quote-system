@@ -58,7 +58,7 @@ const VF0 = [
     window.toast = (msg, type) => { window.TOASTS.push([String(msg), type || '']); };
     window.open = () => ({ document: { open() {}, write(h) { window.DOCS.push(String(h)); }, close() {} } });
     window.VF = VF0.map(f => JSON.parse(JSON.stringify(f))); window.VF_SEQ = 0;
-    const isWrite = a => ['saveVerifyForm', 'deleteVerifyForm'].includes(a);
+    const isWrite = a => ['saveVerifyForm', 'deleteVerifyForm', 'replaceVerifyForm'].includes(a);
     window.apiCall = async (payload) => {
       window.CALLS.push(JSON.parse(JSON.stringify(payload)));
       if (isWrite(payload.action) && typeof rcClear === 'function') rcClear();
@@ -74,6 +74,11 @@ const VF0 = [
                                       window.VF.push({ id, created_at: '2026-11-26T16:00:0' + window.VF_SEQ + '+08:00', no: r.no, lot: r.lot || '', ship_date: r.shipDate, pm: r.pm || '', boxes: 0, items: r.items, client: r.client });
                                       return { ok: true, id }; }
         case 'deleteVerifyForm':    window.VF = window.VF.filter(f => f.id !== payload.id); return { ok: true };
+        // 2026-12-01：取代改走後端 replaceVerifyForm（存新、刪舊一次做完）——模擬後端：舊 ID 在就刪
+        case 'replaceVerifyForm':   { const id = 'VFN' + (++window.VF_SEQ); const r = payload.record; const had = window.VF.some(f => f.id === payload.replace_id);
+                                      window.VF.push({ id, created_at: '2026-11-26T16:00:0' + window.VF_SEQ + '+08:00', no: r.no, lot: r.lot || '', ship_date: r.shipDate, pm: r.pm || '', boxes: 0, items: r.items, client: r.client });
+                                      window.VF = window.VF.filter(f => f.id !== payload.replace_id);
+                                      return had ? { ok: true, id, replaced: true, old_id: payload.replace_id } : { ok: true, id, replaced: false, warn: '找不到要取代的那筆舊留底' }; }
         case 'getFactoryConsignDealers': return { ok: true, configured: true, dealers: DEALERS, map: MAP, lastSync: '2026-11-26T15:10:00+08:00', since: '2026-09-16 00:00:00' };
         case 'getFactoryConsignPending': return { ok: true, configured: true, orders: PENDING, unmapped: {}, at: '2026-11-26T16:00:00+08:00' };
         default: return { ok: true, quotes: [], orders: [], records: [], shipments: [], rows: [] };
@@ -183,7 +188,7 @@ const VF0 = [
   // G) 重存：斜線寫法整理成 YYYY-MM-DD、印成 YYYY/MM/DD
   await page.evaluate(() => { window.CALLS = []; generateConsignVerifyPdf(); });
   await page.waitForTimeout(700);
-  const g1 = await page.evaluate(() => { const sv = window.CALLS.find(c => c.action === 'saveVerifyForm'); const doc = window.DOCS[window.DOCS.length - 1] || ''; return { items: sv && sv.record.items, del: window.CALLS.some(c => c.action === 'deleteVerifyForm' && c.id === 'VFB'), docOk: /2026\/11\/20/.test(doc) && doc.indexOf('L2611B') >= 0 }; });
+  const g1 = await page.evaluate(() => { const sv = window.CALLS.find(c => c.action === 'replaceVerifyForm'); const doc = window.DOCS[window.DOCS.length - 1] || ''; return { items: sv && sv.record.items, del: window.CALLS.some(c => c.action === 'replaceVerifyForm' && c.replace_id === 'VFB') && !window.CALLS.some(c => c.action === 'deleteVerifyForm' || c.action === 'saveVerifyForm'), docOk: /2026\/11\/20/.test(doc) && doc.indexOf('L2611B') >= 0 }; });
   check('G1 重新產生：製造日期存成 2026-11-20、印成 2026/11/20；舊留底被取代', g1.items && g1.items[0].mfg === '2026-11-20' && g1.items[0].lot === 'L2611B' && g1.items[1].mfg === '' && g1.del && g1.docOk);
   const g2 = await page.evaluate(() => [csVfYmd('2026-11-05'), csVfYmd('2026/11/5'), csVfYmd('2026.1.9'), csVfYmd('2026-11-20T00:00:00.000Z'), csVfYmd(''), csVfYmd(null), csVfYmd('11月製')].join('|'));
   check('G2 csVfYmd：橫線／斜線／點都整理成 YYYY-MM-DD，認不得的回空字串', g2 === '2026-11-05|2026-11-05|2026-01-09|2026-11-20|||');
