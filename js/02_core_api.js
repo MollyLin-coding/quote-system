@@ -50,7 +50,9 @@ const OWNER_ONLY_FNS = [
   'deleteRecord','deleteCustomRecord','vmDelForm','vmDelReport',
   /* 2026-09-23 複檢：廠務連結的寫入動作（轉單／同步／對照表／連結既有單）與寄售「同步廠務」——
      後端 OWNER_ONLY_ACTIONS_ 同步加擋；一般使用者看到按鈕按了只會吃 FORBIDDEN，不如藏起來 */
-  'fxPushOrder','fxPushOrderDo','fxOpenMap','fxSaveMap','fxOpenLinkDialog','fxLinkExisting','fxLinkCreateNew','fxSyncNow','csFxSyncNow'
+  'fxPushOrder','fxPushOrderDo','fxOpenMap','fxSaveMap','fxOpenLinkDialog','fxLinkExisting','fxLinkCreateNew','fxSyncNow','csFxSyncNow',
+  // 2026-12-01：廠務提醒清單（連到既有報價單／建立報價單）、取代舊單——後端都是 owner-only
+  'fxUnlinkedPick','fxUnlinkedLink','fxUnlinkedCreate','rqRun'
 ];
 const OWNER_FN_RE = new RegExp('\\b(' + OWNER_ONLY_FNS.join('|') + ')\\s*\\(');
 
@@ -544,6 +546,8 @@ async function saveQuote(){
             try{ _c.focus(); _c.scrollIntoView({block:'center'}); }catch(e){} }
     return;
   }
+  const rq=rqWanted();   // 2026-12-01：勾了「取代舊單」→ {old}；單號沒填好＝false（已提示，不存）
+  if(rq===false) return;
   const quote=collectQuote();
   const wasNewQuote=!editingQuoteNo;   // 2026-08-12：存檔前先記住是不是新單，決定要不要順便建訂單追蹤進度
   const wasQuoteOnly=!!QUOTE_WAS_QO;   // 2026-10-07：存檔前的純報價狀態（存完要用來判斷是轉入還是轉出）
@@ -591,6 +595,7 @@ async function saveQuote(){
         try{ await qoShipCalendarOnSave(data.quoteNo, quote, _qOnly, wasQuoteOnly); }catch(e){}
       }
       QUOTE_WAS_QO=_qOnly;   // 存檔後這張單的新狀態（接著再按一次儲存不會被誤判成又轉了一次）
+      if(rq) await rqRun(rq.old, data.quoteNo);   // 2026-12-01：報價單先存好，再取代舊單（中途取消／失敗，這張照樣存著、舊單不動）
     } else {
       toast(data.error||'儲存失敗','err');
     }
@@ -600,6 +605,102 @@ async function saveQuote(){
     if(btn){ btn.disabled=false; btn.innerHTML='<i class="ti ti-device-floppy"></i>儲存'; }
   }
 }
+/* ---- 2026-12-01 取代舊單（Molly 選「存新單可勾『取代舊單』」）----
+   報價系統複檢發現同一筆生意常有兩三張單都掛在訂單追蹤（改版重開新單、舊單沒作廢；廠務匯入的又一張），月報表營收重複算。
+   表單底下「這張是改版：存檔後取代舊單」（只有老闆帳號看得到，新單、編輯既有單都可以用）。報價單照常先存好，接著：
+   ① 問後端 replaceQuote（dry）會搬什麼 → 確認視窗列出來 ② 舊單有驗收單留底再問一次要不要一起搬（同一批貨已在新單開過就不要搬，會重複算）
+   ③ 正式執行：新單接手訂單追蹤（新單沒填的欄位才帶）、廠務連結（含同步寫的出貨紀錄），舊單作廢（狀態＝已刪除，資料都在）。
+   中途取消或失敗：這張照樣存著、舊單不動，之後打開這張再勾一次存檔就好。 */
+function rqUpdateBlock(){
+  // 區塊本身標 data-owner-only（一般帳號由 roleSweep 藏起來）；這裡只負責一般帳號時把勾選清掉，存檔不會誤觸
+  if(typeof isOwner==='function' && !isOwner()){ const box=document.getElementById('replace-block'); if(box) box.style.display='none'; rqResetFields(); }
+}
+function rqResetFields(){
+  const c=document.getElementById('f-replace'); if(c) c.checked=false;
+  const n=document.getElementById('f-replace-no'); if(n) n.value='';
+  const row=document.getElementById('f-replace-row'); if(row) row.style.display='none';
+  const info=document.getElementById('f-replace-info'); if(info) info.textContent='';
+}
+/* 「複製」出來的新單：舊單單號先幫她填好（勾不勾她決定——複製也常拿來開別位客戶的單） */
+function rqPrefill(no){ rqResetFields(); const n=document.getElementById('f-replace-no'); if(n) n.value=no||''; }
+async function rqFillList(){
+  const dl=document.getElementById('f-replace-list'); if(!dl) return;
+  try{ if(!REC_QUOTES){ const d=await readCall({action:'getQuotes', token:AUTH_TOKEN, filters:{}}); if(d&&d.ok) REC_QUOTES=d.quotes||[]; } }catch(_){}
+  const key=s=>String(s||'').replace(/[\s　]+/g,'').toLowerCase();
+  const cli=key(document.getElementById('f-cli')?.value).slice(0,4);
+  const cur=String(editingQuoteNo||'');
+  const list=(REC_QUOTES||[]).filter(q=>q&&q.status!=='已刪除'&&String(q.quoteNo)!==cur);
+  const same=q=>(cli && key(q.clientName).indexOf(cli)>=0)?0:1;
+  list.sort((a,b)=>same(a)-same(b) || String(b.quoteNo).localeCompare(String(a.quoteNo)));
+  dl.innerHTML=list.slice(0,80).map(q=>`<option value="${escAttr(q.quoteNo)}">${escHtml((q.clientName||'')+'｜'+money(q.grandTotal||0)+(q.status==='純報價'?'｜純報價':''))}</option>`).join('');
+  onReplaceChange(false);
+}
+function onReplaceChange(fromBox){
+  const c=document.getElementById('f-replace'); const on=!!(c&&c.checked);
+  const row=document.getElementById('f-replace-row'); if(row) row.style.display=on?'flex':'none';
+  if(fromBox){
+    FORM_DIRTY=true;
+    if(on){
+      const qo=document.getElementById('f-quoteonly');
+      if(qo&&qo.checked){ qo.checked=false; if(typeof updateOrdProgVisibility==='function') updateOrdProgVisibility(); toast('取代舊單＝這張要當正式訂單，「純報價單」的勾已經取消','ok'); }
+      rqFillList();
+    }
+  }
+  const info=document.getElementById('f-replace-info'); if(!info) return;
+  const no=(document.getElementById('f-replace-no')?.value||'').trim();
+  if(!on||!no){ info.textContent=''; return; }
+  const q=(REC_QUOTES||[]).find(x=>String(x.quoteNo)===no);
+  info.textContent=q ? `${q.clientName||''}｜${money(q.grandTotal||0)}${q.createdBy?'｜'+q.createdBy:''}${q.status==='純報價'?'｜純報價':''}`
+    : (/^\d{8}-\d{2,3}$/.test(no) ? '（清單裡沒看到這張，存檔時會再確認）' : '單號格式：20261027-01');
+}
+/* 存檔前：勾了取代就要有像樣的舊單號；回 {old}／null（沒勾）／false（擋下） */
+function rqWanted(){
+  const c=document.getElementById('f-replace');
+  if(!c||!c.checked||!(typeof isOwner==='function'&&isOwner())) return null;
+  const inp=document.getElementById('f-replace-no');
+  const no=(inp?.value||'').trim();
+  if(!/^\d{8}-\d{2,3}$/.test(no)){ toast('請填要取代的舊單單號（例：20261027-01），或把「取代舊單」的勾取消','err'); try{ inp&&inp.focus(); }catch(_){} return false; }
+  if(editingQuoteNo && no===String(editingQuoteNo)){ toast('舊單單號不能是這張自己','err'); return false; }
+  return { old:no };
+}
+function rqFmt(x){
+  const n=Number(x.value);
+  if(/_amt$/.test(x.field) && isFinite(n)) return money(n);
+  if(x.field==='status' && typeof stageLabel==='function') return stageLabel(x.value);
+  return String(x.value);
+}
+async function rqRun(oldNo, newNo){
+  let p;
+  try{ p=await apiCall({action:'replaceQuote', token:AUTH_TOKEN, old_no:oldNo, new_no:newNo, dry:'1'}); }
+  catch(e){ alert(`報價單 ${newNo} 已存好，但取代舊單沒有做：${e.message||'連線失敗'}\n舊單 ${oldNo} 沒有動；要的話打開這張、再勾一次「取代舊單」存檔就好。`); return; }
+  if(!p||!p.ok){ alert(`報價單 ${newNo} 已存好，但取代舊單 ${oldNo} 沒有做：\n${(p&&p.error)||'不明原因'}\n\n舊單沒有動。`); return; }
+  const L=[`用 ${newNo} 取代舊單 ${oldNo}（${p.old.client}，${money(p.old.gt)}${p.old.by?'，'+p.old.by+' 開的':''}）？`, ''];
+  L.push(`• 舊單 ${oldNo} 作廢：狀態改「已刪除」，資料都還在（要救回改回狀態就好）；不再出現在報價紀錄、訂單追蹤、月報表`);
+  if(p.to_order) L.push(`• ${newNo} 現在是「純報價」→ 轉成正式訂單`);
+  const carry=(p.os&&p.os.carry)||[];
+  L.push(carry.length ? '• 訂單追蹤帶過來（新單沒填的欄位才帶）：'+carry.map(x=>x.label+' '+rqFmt(x)).join('、') : '• 訂單追蹤：沒有要帶過來的');
+  if(p.link) L.push(`• 廠務訂單 ${p.link.factory_order_no} 改連到 ${newNo}`+(p.ship_move?`（含 ${p.ship_move} 筆出貨紀錄）`:''));
+  if(p.inv_move) L.push(`• 發票紀錄 ${p.inv_move} 筆搬到 ${newNo}`);
+  const pw=(p.warn||[]).filter(w=>!/驗收單留底/.test(w));   // 驗收單另外問
+  if(pw.length){ L.push(''); pw.forEach(w=>L.push('⚠ '+w)); }
+  if(!confirm(L.join('\n'))){ toast(`沒有取代：${newNo} 已存，${oldNo} 沒有動`,'ok'); return; }
+  let moveVf=false;
+  if(p.vf&&p.vf.count){
+    moveVf=confirm(`舊單 ${oldNo} 有 ${p.vf.count} 張驗收單留底（共 ${p.vf.qty} 瓶）。\n\n要一起搬到 ${newNo} 嗎？\n・確定：搬過去，${newNo} 的「已出貨」會算到這些\n・取消：不搬，跟著舊單作廢——同一批貨已經在 ${newNo} 開過驗收單時選這個，不然會重複算`);
+  }
+  let r;
+  try{ r=await apiCall({action:'replaceQuote', token:AUTH_TOKEN, old_no:oldNo, new_no:newNo, move_vf:moveVf?'1':''}); }
+  catch(e){ alert('取代舊單失敗：'+(e.message||'連線失敗')+'\n舊單沒有作廢；可以打開這張再勾一次「取代舊單」存檔重試。'); return; }
+  if(!r||!r.ok){ alert('取代舊單失敗：\n'+((r&&r.error)||'不明原因')); return; }
+  rqResetFields();
+  if(r.to_order){ const qo=document.getElementById('f-quoteonly'); if(qo) qo.checked=false; if(typeof QUOTE_WAS_QO!=='undefined') QUOTE_WAS_QO=false; if(typeof updateOrdProgVisibility==='function') updateOrdProgVisibility(); }
+  REC_QUOTES=null;
+  toast(`已取代：${oldNo} 作廢，訂單追蹤${r.link_result?'、廠務連結':''}都在 ${newNo}`,'ok');
+  const extra=(r.warn||[]).filter(w=>(p.warn||[]).indexOf(w)<0);   // 確認視窗沒列過的（例：廠務那邊的對應報價單號改不了）
+  if(extra.length) alert('取代完成，請留意：\n\n'+extra.map(w=>'• '+w).join('\n'));
+  try{ if(typeof loadOrders==='function') loadOrders(true).catch(()=>{}); }catch(_){}
+}
+
 /* 2026-08-12：「訂單追蹤進度」併入報價單表單本身（index.html #ordprog-block），存檔成功後
    （只有「新增」，不含編輯既有單——見 saveQuote 的 wasNewQuote）直接呼叫既有的
    updateOrderStatus 建一筆進度，不用另外再跑一趟「訂單追蹤」→「編輯進度」。
@@ -951,6 +1052,7 @@ async function recCopyQuote(quoteNo){
     if(!data.ok){ toast(data.error||'讀取失敗','err'); return; }
     loadQuoteIntoForm(data.quote);
     await detachAsNewQuote_();
+    if(typeof rqPrefill==='function') rqPrefill(quoteNo);   // 2026-12-01：複製出來的改版單，舊單號先填好（要不要勾「取代舊單」她決定）
     gotoPage('new');
     FORM_DIRTY=true;   // 複製出來還沒存，離開／關頁要警告
     toast('已複製 '+quoteNo+' 的內容成一張新單，修改後按「儲存」','ok');
@@ -997,6 +1099,7 @@ async function deleteRecord(quoteNo, cliName){
 /* ---- 把 quote 物件灌回表單 ---- */
 function loadQuoteIntoForm(q){
   editingQuoteNo=q.quoteNo;
+  if(typeof rqResetFields==='function') rqResetFields();   // 2026-12-01：換一張單就清掉「取代舊單」的勾跟單號
   if(typeof updateOrdProgVisibility==='function') updateOrdProgVisibility();   // 編輯既有單：隱藏「訂單追蹤進度」區塊，不去動已存的進度資料
   /* 複檢 2026-08-06 #2：凍結狀態必須在載入流程「最前面」清掉。
      下面的 setType/setTaxMode/onSvcModeChange 都會觸發 calc()，若上一張單的
