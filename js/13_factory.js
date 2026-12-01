@@ -3,6 +3,8 @@
    後端：gas/v5_factory.gs（factoryPushOrder／factorySync／getFactoryLinks／getFactoryMap／saveFactoryMap）
    決議（Molly 2026-09-08）：出貨以廠務為主；金流以報價系統為主、不同時只提示；
    轉單由她按「轉廠務訂單」；廠務同仁建的有金流訂單自動匯成草稿報價單；寄售先不碰。
+   2026-12-01 Molly 選「改成提醒，不自動開單」：同步不再自動開草稿報價單（常跟同仁開的單重複、單價 $0），
+     改成訂單追蹤上方「廠務有單、還沒對到報價單」提醒，每筆可「連到既有報價單」或「建立報價單」（fxRenderUnlinked）。
    2026-09-23 晚 深度複檢（配合後端「複檢 0923」）：
      ・「更新廠務訂單」後端改成先讀廠務再合併 → 這裡的確認文字講清楚「會改什麼／保留什麼」；
        廠務那張被刪（GONE）→ 問要不要重建；有衝突（CONFLICT）→ 列出來不推；合併提示（數量異動等）跳出來給她看
@@ -39,12 +41,16 @@ async function loadFactoryLinks(force){
     FX_LINKS = m;
     FX_CONFIGURED = !!(r && r.configured);
     if(r && r.lastSync) FX_LAST_SYNC_ISO = String(r.lastSync);
+    // 2026-12-01 提醒清單（複製一份：連結／建立後會從清單拿掉，不要改到讀取快取裡的那份）
+    FX_UNLINKED = (r && r.unlinked && Array.isArray(r.unlinked.list)) ? { list:r.unlinked.list.slice(), total:Number(r.unlinked.total)||r.unlinked.list.length, at:r.unlinked.at||'' } : { list:[], total:0, at:'' };
+    fxRenderUnlinked();
     if(typeof renderOrders === 'function') renderOrders();
     // 複檢 0923：月報表「公司付運費」讀 FX_LINKS——報表先畫好、連結資料後到時要補畫，不然那欄一直是 0
     if(typeof currentPage !== 'undefined' && currentPage === 'report' && typeof renderReport === 'function') renderReport();
   }catch(_){}
 }
 let FX_CONFIGURED = false;
+let FX_UNLINKED = null;          // 2026-12-01：{list:[{orderNo,client,orderType,status,total,deliveryDate,createdAt,creator,pm,items}], total, at}（後端同步時算好）
 
 /* 訂單列徽章：廠務狀態／Lot／金額不符 */
 function fxBadges(o){
@@ -137,9 +143,12 @@ async function fxSyncNow(btn, silent){
     /* 複檢 0923：只有「訂單追蹤／出貨紀錄／報價單」真的被寫了才清整站快取重抓（原本金額不符也算變化，
        一張單金額一直不符＝每 10 分鐘就把快取清光一次）；只有連結表變了（狀態／Lot／標刪除）→ 只重抓連結 */
     const dataChanged = !!(imp.length || r.shipChanged || r.shipRemoved || r.osChanged);
-    const linkChanged = !!(r.linkChanged || gone.length || healed.length);
+    const linkChanged = !!(r.linkChanged || gone.length || healed.length || (Number(r.unlinked) || 0) !== ((FX_UNLINKED && Number(FX_UNLINKED.total)) || 0));
     const parts = [];
     if(imp.length) parts.push(`匯入廠務新訂單 ${imp.length} 張（${imp.map(x => x.quote_no + '／' + x.client).join('、')}）→ 已建成草稿報價單，請補單價確認`);
+    // 2026-12-01：同步不再自動開單；提醒清單有變多才講一聲（清單本身在訂單追蹤上方）
+    const unlPrev = (FX_UNLINKED && Number(FX_UNLINKED.total)) || 0, unlNow = Number(r.unlinked) || 0;
+    if(unlNow && (unlNow > unlPrev || !silent)) parts.push(`廠務有 ${unlNow} 張有金流的訂單還沒對到報價單（訂單追蹤上方的提醒：連到既有報價單，或建一張）`);
     if(r.shipChanged) parts.push(`出貨紀錄更新 ${r.shipChanged} 筆` + (r.shipRemoved ? `（其中 ${r.shipRemoved} 筆是廠務刪掉的出貨，這邊一併拿掉）` : ''));
     if(r.osChanged) parts.push(`實際出貨日跟著廠務更新 ${r.osChanged} 張`);
     if(gone.length) parts.push(`⚠ 廠務刪掉了 ${gone.length} 張已連結的訂單（報價單 ${gone.join('、')}）：列上標「廠務已刪除」，要的話按「重新轉廠務訂單」`);
@@ -366,7 +375,7 @@ async function fxOpenLinkDialog(no){
     const row = x => `<label style="display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;margin-bottom:6px;cursor:pointer;font-size:12px">
       <input type="radio" name="fx-link-pick" value="${escAttr(x.orderNo)}" style="margin-top:3px">
       <span><b>${escHtml(x.orderNo)}</b> ${escHtml(x.client)}｜${escHtml(x.status)}${x.lot ? '｜Lot ' + escHtml(x.lot) : ''}｜出貨 ${escHtml(x.deliveryDate || '—')}｜NT$${Number(x.total || 0).toLocaleString()}<br><span style="color:var(--hint)">${escHtml(x.items)}｜建單 ${escHtml(x.createdAt || '')}</span></span></label>`;
-    body.innerHTML = `<p style="font-size:12px;line-height:1.6;margin-bottom:8px">如果廠務系統裡<b>同仁已經建過這張單</b>，請勾選它來連結（不會再建一張）；如果還沒有，按右下「在廠務建新訂單」。<br><span style="color:var(--hint)">上線（${escHtml(r.since || '')}）之後同仁新建的單會自動匯進來，這裡只會列出還沒對上的。</span></p>
+    body.innerHTML = `<p style="font-size:12px;line-height:1.6;margin-bottom:8px">如果廠務系統裡<b>同仁已經建過這張單</b>，請勾選它來連結（不會再建一張）；如果還沒有，按右下「在廠務建新訂單」。<br><span style="color:var(--hint)">這裡列出廠務裡還沒對到任何報價單的有金流訂單（同仁新建的單不會再自動開報價單，也會出現在訂單追蹤上方的提醒）。</span></p>
       ${same.length ? `<div style="font-weight:600;font-size:12px;margin:6px 0">同一位客戶（${same.length}）</div>` + same.map(row).join('') : '<div style="font-size:12px;color:var(--hint);margin:6px 0">廠務裡沒有這位客戶未連結的訂單</div>'}
       ${other.length ? `<details style="margin-top:8px"><summary style="font-size:12px;cursor:pointer">其他客戶的未連結訂單（${other.length}）</summary><div style="margin-top:6px">${other.map(row).join('')}</div></details>` : ''}`;
   }catch(e){ body.innerHTML = `<div class="rec-empty">${escHtml(e.message || '讀取失敗')}</div>`; }
@@ -393,4 +402,97 @@ async function fxLinkCreateNew(){
   const no = FX_LINK_NO; fxCloseLink();
   const btn = document.getElementById('fx-push-' + no);
   return fxPushOrderDo(no, btn);
+}
+
+/* ── 2026-12-01 廠務有單、報價系統還沒對到：提醒清單（訂單追蹤上方）──────────────
+   Molly：「改成提醒，不自動開單」。後端每次同步（每小時＋手動）把「上線後、有金流、不是寄售、不是報價系統推過去」
+   而且還沒對到報價單的廠務訂單存成清單（getFactoryLinks 一併回 unlinked）。每筆兩個鈕：
+   ・連到既有報價單：同仁已經在報價系統開過這筆生意 → 選那張連起來（factoryLinkExisting），之後狀態／出貨從廠務同步
+   ・建立報價單：還沒開 → 用廠務的資料建一張（factoryImportOne，跟以前自動匯入同一套算價），建完打開讓她確認單價
+   只有老闆帳號看得到（後端兩支都是 owner-only）。 */
+function fxRenderUnlinked(){
+  const box = document.getElementById('fx-unlinked-bar'); if(!box) return;
+  const u = FX_UNLINKED, list = (u && u.list) || [];
+  if(!list.length || (typeof isOwner === 'function' && !isOwner())){ box.innerHTML = ''; return; }
+  const more = (Number(u.total) || 0) > list.length ? `（只列最新 ${list.length} 張，共 ${u.total} 張）` : '';
+  const rows = list.map(x => `<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:7px 0;border-top:1px dashed #E8D9A8">
+      <span style="flex:1 1 320px;min-width:0;line-height:1.5"><b>${escHtml(x.orderNo)}</b> ${escHtml(x.client || '')}${x.total !== '' && x.total != null ? '｜NT$' + Number(x.total || 0).toLocaleString() : '｜廠務還沒填金額'}${x.deliveryDate ? '｜表訂出貨 ' + escHtml(x.deliveryDate) : ''}
+        <br><span style="color:var(--hint);font-size:11.5px">${escHtml(x.items || '')}｜${escHtml(x.status || '')}｜${escHtml(x.creator || '')} 建於 ${escHtml(x.createdAt || '')}</span></span>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="rec-act-btn" type="button" data-fx="${escAttr(x.orderNo)}" onclick="fxUnlinkedPick(this.dataset.fx)" title="同仁已經在報價系統開過這筆生意：選那張報價單連起來（不會再多一張）">🔗 連到既有報價單</button>
+        <button class="rec-act-btn" type="button" id="fx-unl-c-${escAttr(x.orderNo)}" data-fx="${escAttr(x.orderNo)}" onclick="fxUnlinkedCreate(this.dataset.fx, this)" title="還沒開報價單：用廠務這張的客戶、酒款、數量、金額建一張（單價照廠務總金額分攤，建好會打開給妳確認）">＋ 建立報價單</button>
+      </span></div>`).join('');
+  box.innerHTML = `<div style="background:#FFF8E6;border:1px solid #EAD28A;border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12.5px">
+    <div style="font-weight:600">🏭 廠務有 ${Number(u.total) || list.length} 張有金流的訂單，還沒對到報價單${more}</div>
+    <div style="color:var(--hint);font-size:11.5px;margin:2px 0 2px">以前會自動開一張草稿報價單（常跟同仁開的單重複、單價是 $0），現在改成由妳決定：已經開過就「連到既有報價單」，還沒開就「建立報價單」。${u.at ? '清單時間 ' + escHtml(String(u.at).replace('T', ' ').slice(5, 16)) : ''}</div>
+    ${rows}</div>`;
+}
+function fxUnlinkedOf(orderNo){ return ((FX_UNLINKED && FX_UNLINKED.list) || []).find(x => String(x.orderNo) === String(orderNo)) || null; }
+function fxEnsurePickOverlay(){
+  if(document.getElementById('fx-pick-overlay')) return;
+  const ov = document.createElement('div');
+  ov.className = 'v2ov'; ov.id = 'fx-pick-overlay';
+  ov.innerHTML = `<div class="v2box" style="max-width:720px">
+    <div class="v2h"><span id="fx-pick-title">連到既有報價單</span><button class="v2x" onclick="fxClosePick()">✕</button></div>
+    <div id="fx-pick-body"></div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-g" onclick="fxClosePick()">取消</button>
+      <button class="btn btn-gold" id="fx-pick-btn" onclick="fxUnlinkedLink()">連結選取的報價單</button>
+    </div>
+  </div>`;
+  document.body.appendChild(ov);
+}
+function fxClosePick(){ const o = document.getElementById('fx-pick-overlay'); if(o) o.style.display = 'none'; }
+let FX_PICK_NO = null;
+function fxUnlinkedPick(orderNo){
+  const x = fxUnlinkedOf(orderNo); if(!x){ toast('這張已經不在提醒清單裡了，請重新整理', 'err'); return; }
+  fxEnsurePickOverlay(); FX_PICK_NO = String(orderNo);
+  document.getElementById('fx-pick-title').textContent = `廠務訂單 ${orderNo}（${x.client || ''}）連到哪一張報價單？`;
+  const key = s => String(s || '').replace(/[\s　]+/g, '').toLowerCase().replace(/^(oem-|全客製-|換前標-|經銷商[－-]?)/, '');
+  const mine = key(x.client);
+  // 候選：訂單追蹤裡的標準報價單（瓶裝代工／公版買斷／客製標）、還沒連任何廠務單（或連的已被刪）
+  const cand = (ORDERS_CACHE || []).filter(o => o.src === 'std' && FX_PUSH_TYPES.includes(o.typeKey) && (() => { const l = fxLinkOf(o.no); return !(l && l.factory_order_no && String(l.factory_status || '') !== '廠務已刪除'); })());
+  const sameC = cand.filter(o => mine && (key(o.client).indexOf(mine.slice(0, 4)) >= 0 || mine.indexOf(key(o.client).slice(0, 4)) >= 0));
+  const other = cand.filter(o => sameC.indexOf(o) < 0);
+  const row = o => `<label style="display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;margin-bottom:6px;cursor:pointer;font-size:12px">
+      <input type="radio" name="fx-pick-q" value="${escAttr(o.no)}" style="margin-top:3px">
+      <span><b>${escHtml(o.no)}</b> ${escHtml(o.client || '')}｜${money(o.total || 0)}｜${escHtml(o.quoteDate || '')}${o.by ? '｜' + escHtml(o.by) + ' 開的' : ''}</span></label>`;
+  document.getElementById('fx-pick-body').innerHTML = `<p style="font-size:12px;line-height:1.6;margin-bottom:8px">廠務單：${escHtml(x.items || '')}${x.total !== '' && x.total != null ? '｜NT$' + Number(x.total || 0).toLocaleString() : ''}${x.deliveryDate ? '｜表訂出貨 ' + escHtml(x.deliveryDate) : ''}<br>
+      <span style="color:var(--hint)">連好之後，這張報價單的製作狀態、出貨紀錄會從廠務同步過來（金額以報價系統為主，不一樣時會提示）。</span></p>
+    ${sameC.length ? `<div style="font-weight:600;font-size:12px;margin:6px 0">像是同一位客戶（${sameC.length}）</div>` + sameC.map(row).join('') : '<div style="font-size:12px;color:var(--hint);margin:6px 0">訂單追蹤裡沒有看起來是同一位客戶、還沒連廠務的報價單</div>'}
+    ${other.length ? `<details style="margin-top:8px"><summary style="font-size:12px;cursor:pointer">其他還沒連廠務的報價單（${other.length}）</summary><div style="margin-top:6px">${other.map(row).join('')}</div></details>` : ''}
+    <div style="font-size:11.5px;color:var(--hint);margin-top:8px">找不到要的那張？如果它是「純報價」，先打開它把「純報價單」的勾取消再存檔，就會出現在這裡。</div>`;
+  document.getElementById('fx-pick-overlay').style.display = 'flex';
+}
+async function fxUnlinkedLink(){
+  const pick = document.querySelector('input[name="fx-pick-q"]:checked');
+  if(!pick){ toast('請先勾選一張報價單', 'err'); return; }
+  const fx = FX_PICK_NO, no = pick.value;
+  if(!confirm(`把廠務訂單 ${fx} 連到報價單 ${no}？\n\n之後這張單的製作狀態、出貨紀錄都會從廠務同步過來。`)) return;
+  try{
+    btnBusy('fx-pick-btn', true, '連結中…');
+    const r = await apiCall({ action:'factoryLinkExisting', token:AUTH_TOKEN, quote_no:no, factory_order_no:fx });
+    if(!r || !r.ok) throw new Error((r && r.error) || '連結失敗');
+    if(FX_UNLINKED){ FX_UNLINKED.list = FX_UNLINKED.list.filter(x => String(x.orderNo) !== String(fx)); FX_UNLINKED.total = Math.max(0, (Number(FX_UNLINKED.total) || 1) - 1); }
+    fxClosePick(); fxRenderUnlinked();
+    toast(`已把廠務訂單 ${fx} 連到 ${no}，正在把廠務狀態抓回來…`, 'ok');
+    if(typeof loadOrders === 'function') await loadOrders(true).catch(() => {}); else await loadFactoryLinks(true);
+    fxSyncNow(null, true);
+  }catch(e){ toast(e.message || '連結失敗', 'err'); }
+  finally{ btnBusy('fx-pick-btn', false); }
+}
+async function fxUnlinkedCreate(orderNo, btn){
+  const x = fxUnlinkedOf(orderNo); if(!x){ toast('這張已經不在提醒清單裡了，請重新整理', 'err'); return; }
+  if(!confirm(`用廠務訂單 ${orderNo}（${x.client || ''}）建一張報價單？\n\n客戶、酒款、數量、表訂出貨日、廠務填的金額都會帶過來。單價是照廠務總金額分攤${x.total ? '' : '（廠務還沒填金額，會先帶牌價，查不到牌價的是 $0）'}，建好會直接打開，請確認各款單價。\n\n如果同仁已經在報價系統開過這筆生意，請按「取消」改用「連到既有報價單」，不然會變成兩張。`)) return;
+  try{
+    if(btn) btnBusy(btn, true, '建立中…');
+    const r = await apiCall({ action:'factoryImportOne', token:AUTH_TOKEN, factory_order_no:orderNo });
+    if(!r || !r.ok) throw new Error((r && r.error) || '建立失敗');
+    if(FX_UNLINKED){ FX_UNLINKED.list = FX_UNLINKED.list.filter(y => String(y.orderNo) !== String(orderNo)); FX_UNLINKED.total = Math.max(0, (Number(FX_UNLINKED.total) || 1) - 1); }
+    fxRenderUnlinked();
+    toast(`已建立報價單 ${r.quote_no}（${r.client}）${r.warn ? '。⚠ ' + r.warn : ''}，打開給妳確認單價…`, r.warn ? 'err' : 'ok');
+    if(typeof loadOrders === 'function') loadOrders(true).catch(() => {});
+    if(typeof openRecord === 'function') await openRecord(r.quote_no);
+  }catch(e){ toast(e.message || '建立失敗', 'err'); }
+  finally{ if(btn) btnBusy(btn, false); }
 }
