@@ -5,7 +5,8 @@
 //   • 廠務系統＝公司同仁共用；報價系統＝只有 Molly 用 → 廠務端零回呼，全部由這裡主動打廠務 API（key 認證）。
 //   • 轉單：訂單追蹤頁「轉廠務訂單」鈕 → factoryPushOrder（同一張報價單再推＝更新，冪等）。
 //   • 同步：factorySync（每小時觸發＋開訂單追蹤頁時）→ 廠務製作狀態／Lot／實際出貨日／出貨紀錄→order_shipments／
-//           金流比對（只提示不覆蓋）／廠務同仁新建的「有金流」訂單 → 自動建草稿報價單＋訂單追蹤（反向匯入）。
+//           金流比對（只提示不覆蓋）／廠務同仁新建的「有金流」訂單 → 原本自動建草稿報價單（反向匯入），
+//           2026-12-01 起改成列進「還沒對到報價單」提醒清單，由人連到既有報價單或按「建立報價單」（factoryImportOne）。
 //   • 出貨以廠務為主；驗收單可從廠務出貨紀錄一鍵帶入（前端讀 factory_links.ship_json）。
 //   • 寄售：2026-09-23 起以廠務「經銷商寄售」為主，consign_ledger 自動跟（見檔尾「寄售 × 廠務」一節）。
 //   • 2026-09-23 晚 深度複檢修正（見各處「複檢 0923」註解）：
@@ -21,8 +22,10 @@
 // ===================================================================
 
 var SHEET_FACTORY_LINKS = 'factory_links';
+// 2026-12-01：多一欄 replaced_from＝「廠務那張單的對應報價單號（AI 欄）現在掛的舊單號」——取代舊單後廠務 API 不給改已對應的單號，
+//   同步／推單看到廠務掛的是這個舊單號、連結表記的是新單，就改認新單（見 handleReplaceQuote_）。空白＝廠務掛的就是 quote_no 本身。
 var FACTORY_LINK_HEADERS = ['quote_no', 'factory_order_no', 'factory_status', 'factory_lot', 'factory_ship_est', 'factory_ship_actual',
-  'factory_fin_json', 'fin_mismatch', 'ship_json', 'source', 'last_sync', 'note', 'created_at', 'updated_at'];
+  'factory_fin_json', 'fin_mismatch', 'ship_json', 'source', 'last_sync', 'note', 'created_at', 'updated_at', 'replaced_from'];
 var SHEET_FACTORY_MAP = 'factory_map';
 var FACTORY_MAP_HEADERS = ['kind', 'qs_name', 'factory_name', 'note', 'updated_at'];
 
@@ -182,7 +185,8 @@ function handleGetFactoryLinks_(params) {
   if (q) all = all.filter(function (l) { return String(l.quote_no) === String(q); });
   var lastSync = '';
   try { lastSync = String(PropertiesService.getScriptProperties().getProperty('FACTORY_LAST_SYNC') || ''); } catch (e) {}
-  return { ok: true, links: all, configured: fxConfigured_(), lastSync: lastSync };
+  // 2026-12-01：廠務有單、報價系統還沒對到的提醒清單（最近一次同步算好的，見 fxUnlinkedSave_）
+  return { ok: true, links: all, configured: fxConfigured_(), lastSync: lastSync, unlinked: fxUnlinkedList_() };
 }
 // 複檢 0923：原本每張單每次同步逐格 setValue ~12 次（連 updated_at 無條件改）→ 改成讀一列、比對、有變才一次 setValues。
 //   last_sync 單獨變不算「有變動」（全體最近同步時間另存 FACTORY_LAST_SYNC，getFactoryLinks 會回 lastSync）。回 {row, changed}
@@ -513,11 +517,15 @@ function handleFactoryPushOrder_(params) {
   if (curOrder) {
     if (fxIsConsignOrder_(curOrder)) return { ok: false, error: '廠務訂單 ' + curOrder.orderNo + ' 是經銷商寄售單，不從報價系統更新' };
     var curQ = String(curOrder.qsQuoteNo || '').trim();
-    if (curQ && curQ !== String(quoteNo)) return { ok: false, error: '廠務訂單 ' + curOrder.orderNo + ' 已對應到另一張報價單 ' + curQ };
+    // 2026-12-01 取代舊單：廠務那張的對應報價單號還是被取代的舊單（連結表 replaced_from 記著）→ 是同一張，用舊單號讓廠務找到它來更新
+    //   （extCreateOrder 是用對應報價單號找單的；拿新單號去推會找不到、另建一張重複的）
+    var viaOld = (curQ && curQ !== String(quoteNo) && link && String(link.replaced_from || '').trim() === curQ) ? curQ : '';
+    if (curQ && curQ !== String(quoteNo) && !viaOld) return { ok: false, error: '廠務訂單 ' + curOrder.orderNo + ' 已對應到另一張報價單 ' + curQ };
     var mg = fxMergeUpdatePayload_(payload, curOrder);
     if (mg.conflicts.length) return { ok: false, code: 'CONFLICT', conflicts: mg.conflicts, factory_order_no: String(curOrder.orderNo),
       error: '廠務那邊已經有進度，這次更新會對不上：\n' + mg.conflicts.join('\n') + '\n請先跟同仁確認，到廠務系統手動調整。' };
     payload = mg.payload; notes = mg.notes;
+    if (viaOld) { payload.quoteNo = viaOld; notes.push('廠務這張單的「對應報價單號」還是舊單 ' + viaOld + '（已由 ' + quoteNo + ' 取代，廠務那邊改不了），照舊單號更新同一張'); }
     // 廠務 AI 欄（對應報價單號）空白＝當初回填失敗 → 先補上，extCreateOrder 才找得到這張、不會另建一張
     if (!curQ) {
       var mk = fxCall_('extMarkImported', { orderNo: curOrder.orderNo, quoteNo: quoteNo });
@@ -836,10 +844,9 @@ function handleFactorySync_(params) {
     var customers = []; try { customers = v2ReadAll_(SHEET_CUSTOMERS, CUSTOMERS_HEADERS); } catch (e) {}
     var shipMap = fxShippingMap_();
     var finMap = fxQuoteFinMap_();
-    var priceCtx = null;
     var now = tpeNow_();
     var synced = 0, imported = [], mismatches = [], errors = [], shipChanged = 0, linkChanged = 0, paused = [], goneMarked = [], healed = [], shipRemoved = 0, osChanged = 0;
-    var doImport = !(params && String(params.noImport) === '1');
+    var unlinked = [], redirected = [];
     var seenFx = {}, touchedQ = {};
     // 整包一筆出貨紀錄都沒有、但這邊明明有同步寫過的 [FX:] 列 → 八成是廠務那次讀出貨紀錄失敗，這輪不清任何出貨列
     var shipsTrusted = shipRows.length > 0 || !ships.some(function (s0) { return String(s0.note || '').indexOf('[FX:') === 0; });
@@ -849,6 +856,14 @@ function handleFactorySync_(params) {
       try {
         var quoteNo = String(o.qsQuoteNo || '').trim();
         var needMark = false;
+        // 2026-12-01 取代舊單：廠務的對應報價單號還是舊單（廠務 API 不給改已對應的單號），連結表記著新單、replaced_from＝這個舊單號 → 改認新單
+        if (quoteNo) {
+          var lkRep = byFx[String(o.orderNo)];
+          if (lkRep && String(lkRep.quote_no) !== quoteNo && String(lkRep.replaced_from || '').trim() === quoteNo) {
+            redirected.push(o.orderNo + '：' + quoteNo + '→' + lkRep.quote_no);
+            quoteNo = String(lkRep.quote_no);
+          }
+        }
         if (!quoteNo) {
           // AI 欄空白：①報價系統推過去的單（建單人員/備註帶報價單號）②連結表記著這張單號——但訂單號會被廠務回收，要確認是同一張
           var pq = fxPushedQuoteNoOf_(o);
@@ -879,19 +894,11 @@ function handleFactorySync_(params) {
           if (mk0 && mk0.ok) healed.push(o.orderNo + '→' + quoteNo); else errors.push(o.orderNo + '：補回對應報價單號失敗（' + ((mk0 && mk0.error) || '無回應') + '）');
         }
         if (!quoteNo) {
-          if (!doImport) return;
-          if (!fxShouldImport_(o)) return;   // 舊單／寄售單／報價系統推過去的單不自動匯入
-          if (!priceCtx) priceCtx = fxPriceCtx_();
-          var imp = fxImportOrder_(o, map, customers, priceCtx);
-          if (!imp.ok) { errors.push(o.orderNo + '：' + imp.error); return; }
-          quoteNo = imp.quoteNo;
-          // 先記連結再回填廠務 AI 欄：回填失敗時下一輪還認得（不會重複匯入），推單時也會先補回
-          fxLinkUpsert_(quoteNo, { factory_order_no: o.orderNo, source: 'import', note: '由廠務訂單匯入' });
-          var mk = fxCall_('extMarkImported', { orderNo: o.orderNo, quoteNo: quoteNo });
-          if (!mk || !mk.ok) errors.push(o.orderNo + '：回填廠務對應報價單號失敗（' + ((mk && mk.error) || '無回應') + '），下次同步會再補');
-          osBy[quoteNo] = fxOrderStatusOf_(quoteNo);
-          finMap[quoteNo] = { client: imp.clientName, status: '草稿', gt: 0, tax: 0, pay: null };
-          imported.push({ factory_order_no: o.orderNo, quote_no: quoteNo, client: imp.clientName });
+          // 2026-12-01 Molly 選「改成提醒，不自動開單」：同仁在廠務建的有金流訂單，原本每小時自動開成草稿報價單——
+          //   同仁也在報價系統開了單（先開或後開）就變成同一筆生意兩張；自動開的那張單價常是 $0（廠務當下沒填金額）。
+          //   現在只列進「廠務有單、報價系統還沒對到」提醒清單（訂單追蹤頁上方），由人「連到既有報價單」或「一鍵建立」（factoryImportOne）。
+          if (fxShouldImport_(o)) unlinked.push(fxUnlinkedSummary_(o));   // 舊單／寄售單／報價系統推過去的單照舊不列
+          return;
         }
         touchedQ[quoteNo] = String(o.orderNo);
         var qf = finMap[quoteNo] || {};
@@ -946,8 +953,11 @@ function handleFactorySync_(params) {
       });
     }
     try { PropertiesService.getScriptProperties().setProperty('FACTORY_LAST_SYNC', now); } catch (e) {}
+    // 提醒清單只在這次真的有抓到廠務訂單時更新（廠務讀取失敗回空清單時不要把提醒洗掉）
+    var unl = orders.length ? fxUnlinkedSave_(unlinked, unlinked.length, now) : fxUnlinkedList_();
     return { ok: true, synced: synced, imported: imported, mismatches: mismatches, shipChanged: shipChanged, shipRemoved: shipRemoved, osChanged: osChanged,
-      linkChanged: linkChanged, paused: paused, gone: goneMarked, healed: healed, errors: errors, at: now };
+      linkChanged: linkChanged, paused: paused, gone: goneMarked, healed: healed, errors: errors, at: now,
+      unlinked: Number(unl.total) || 0, redirected: redirected };
   } finally { fxSyncEnd_('FX_SYNC_BUSY'); }
 }
 
@@ -998,6 +1008,7 @@ function handleFactoryLinkExisting_(params) {
   if (!mk || !mk.ok) return { ok: false, error: '廠務回填失敗：' + ((mk && mk.error) || '無回應') };
   fxLinkUpsert_(quoteNo, { factory_order_no: orderNo, source: 'link', note: '手動連結廠務既有訂單' });
   try { logChange_('factoryLinkExisting', quoteNo, { factory_order_no: orderNo }); } catch (e) {}
+  fxUnlinkedDrop_(orderNo);   // 2026-12-01：提醒清單當場拿掉這張（不用等下一次同步）
   // 複檢 0923：原本這裡直接跑一次完整同步（10～30 秒），前端 25 秒就逾時、明明連好了卻顯示失敗 → 改由前端接著另外叫 factorySync
   return { ok: true, quote_no: quoteNo, factory_order_no: orderNo };
 }
@@ -1411,4 +1422,338 @@ function handleGetFactoryConsignPending_(params) {
   });
   out.sort(function (a, b) { return String(a.deliveryDate || '9999').localeCompare(String(b.deliveryDate || '9999')) || String(a.orderNo).localeCompare(String(b.orderNo)); });
   return { ok: true, configured: true, orders: out, unmapped: unmapped, at: tpeNow_() };
+}
+
+// ===================================================================
+// 2026-12-01 報價系統複檢（Molly：「有多筆重複資料及金額不正確的」）
+//   查到的主因：①每小時同步把廠務同仁建的有金流訂單自動開成草稿報價單，同仁又在報價系統開了一張 → 同一筆生意兩張
+//   ②改版重開新單、舊單沒作廢 ③驗收單「取代舊留底」刪舊失敗卻顯示成功。Molly 的決定：
+//   ・廠務匯入「改成提醒，不自動開單」→ 下面的提醒清單＋factoryImportOne（人按了才建）
+//   ・改版「存新單可勾『取代舊單』」→ replaceQuote（新單接手訂單追蹤／廠務連結，舊單作廢）
+//   ・驗收單取代改成後台存新、刪舊一次做完，失敗會明講 → replaceVerifyForm
+// ===================================================================
+
+// ── 廠務有單、報價系統還沒對到：提醒清單（Script Property FACTORY_UNLINKED，同步時重算）──────────────
+var FX_UNLINKED_PROP = 'FACTORY_UNLINKED';
+var FX_UNLINKED_MAX = 30;
+function fxUnlinkedSummary_(o) {
+  return { orderNo: String(o.orderNo || ''), client: String(o.client || ''), orderType: String(o.orderType || ''), status: String(o.status || ''),
+    total: fxNum_(o.total), deliveryDate: String(o.deliveryDate || ''), createdAt: fxParseTw_(o.createdAt) || String(o.createdAt || ''),
+    creator: String(o.orderCreator || ''), pm: String(o.pm || ''),
+    items: (o.items || []).map(function (it) { return String(it.product || '') + (it.volume ? ' ' + it.volume : '') + '×' + (Number(it.qty) || 0); }).join('、').slice(0, 160) };
+}
+function fxUnlinkedList_() {
+  try {
+    var s = PropertiesService.getScriptProperties().getProperty(FX_UNLINKED_PROP);
+    var d = s ? JSON.parse(s) : null;
+    if (d && Array.isArray(d.list)) return { list: d.list, total: Number(d.total) || d.list.length, at: String(d.at || '') };
+  } catch (e) {}
+  return { list: [], total: 0, at: '' };
+}
+// 位元組數（UTF-8）：Script Property 一個值上限 9KB，中文一字 3 bytes
+function fxUtf8Len_(s) { return unescape(encodeURIComponent(String(s))).length; }
+function fxUnlinkedSave_(list, total, at) {
+  var arr = (list || []).slice().sort(function (a, b) { return String(b.orderNo).localeCompare(String(a.orderNo)); }).slice(0, FX_UNLINKED_MAX);
+  var d = { list: arr, total: Math.max(Number(total) || 0, arr.length), at: at || tpeNow_() };
+  var s = JSON.stringify(d);
+  while (fxUtf8Len_(s) > 8000 && d.list.length > 1) { d.list.pop(); s = JSON.stringify(d); }
+  try { PropertiesService.getScriptProperties().setProperty(FX_UNLINKED_PROP, s); } catch (e) {}
+  return d;
+}
+function fxUnlinkedDrop_(orderNo) {
+  var d = fxUnlinkedList_();
+  var n = d.list.length;
+  d.list = d.list.filter(function (x) { return String(x.orderNo) !== String(orderNo); });
+  if (d.list.length !== n) fxUnlinkedSave_(d.list, Math.max(0, d.total - 1), d.at);
+}
+
+// action: factoryImportOne {factory_order_no} → 把一張廠務訂單建成報價單（以前同步自動做，現在人在提醒清單按了才做）
+//   單價算法跟以前一樣（fxImportOrder_：有廠務總金額就照牌價比例分攤，沒有就帶牌價，備註寫「請確認」）
+function handleFactoryImportOne_(params) {
+  var orderNo = String(params.factory_order_no || params.orderNo || '').trim();
+  if (!orderNo) throw new Error('缺少 factory_order_no');
+  if (!fxConfigured_()) return { ok: false, error: '廠務連結尚未設定' };
+  var f = fxFetchFactoryOrder_(orderNo, '');
+  if (!f.ok) return { ok: false, error: f.error };
+  var o = f.order;
+  if (!o) { fxUnlinkedDrop_(orderNo); return { ok: false, error: '廠務找不到訂單 ' + orderNo + '（可能已經被刪掉了）' }; }
+  var ai = String(o.qsQuoteNo || '').trim();
+  if (ai) { fxUnlinkedDrop_(orderNo); return { ok: false, error: '廠務訂單 ' + orderNo + ' 已經對到報價單 ' + ai + '，不用再建' }; }
+  var lk = fxLinksAll_().filter(function (l) { return String(l.factory_order_no) === orderNo && String(l.factory_status || '') !== '廠務已刪除'; })[0];
+  if (lk) { fxUnlinkedDrop_(orderNo); return { ok: false, error: '廠務訂單 ' + orderNo + ' 已經連到報價單 ' + lk.quote_no + '，不用再建' }; }
+  if (FX_IMPORT_TYPES.indexOf(String(o.orderType)) < 0) return { ok: false, error: '這種廠務訂單（' + o.orderType + '）不建報價單：只有「有金流」的單會建' };
+  if (fxIsConsignOrder_(o)) return { ok: false, error: '這張是經銷商寄售單，走寄售帳、不建報價單' };
+  var pq = fxPushedQuoteNoOf_(o);
+  if (pq) return { ok: false, error: '這張是報價單 ' + pq + ' 推過去的，請用「連到既有報價單」連回 ' + pq };
+  var map = fxMapAll_();
+  var customers = []; try { customers = v2ReadAll_(SHEET_CUSTOMERS, CUSTOMERS_HEADERS); } catch (e) {}
+  var imp = fxImportOrder_(o, map, customers, fxPriceCtx_());
+  if (!imp.ok) return { ok: false, error: imp.error };
+  // 先記連結再回填廠務 AI 欄：回填失敗時同步還認得（不會變成又一張未對到），推單時也會先補回
+  fxLinkUpsert_(imp.quoteNo, { factory_order_no: orderNo, source: 'import', note: '由廠務訂單建立（提醒清單按的）' });
+  var mk = fxCall_('extMarkImported', { orderNo: orderNo, quoteNo: imp.quoteNo });
+  fxUnlinkedDrop_(orderNo);
+  try { logChange_('factoryImportOne', imp.quoteNo, { factory_order_no: orderNo, client: imp.clientName }); } catch (e) {}
+  return { ok: true, quote_no: imp.quoteNo, client: imp.clientName, factory_order_no: orderNo, total: Number(o.total) || 0,
+    warn: (mk && mk.ok) ? '' : '回填廠務「對應報價單號」失敗（' + ((mk && mk.error) || '無回應') + '），下次同步會再補' };
+}
+
+// ── 取代舊單 ─────────────────────────────────────────────
+// action: replaceQuote {old_no, new_no, move_vf:'1'?, skip:['欄位',…]?, dry:'1'?}
+//   新單接手：訂單追蹤（新單空白的欄位才帶舊單的值；總額一律用新單的）、廠務連結（連同同步寫的 [FX:] 出貨列）、
+//   第 2 張起的發票紀錄；勾 move_vf 才連驗收單留底（與它的 [VF:] 出貨列）一起搬。新單是純報價 → 轉成正式單。
+//   最後舊單作廢（狀態＝已刪除；不刪圖片、不動舊單的訂單追蹤列，資料都在、要救回改狀態就好）。
+//   dry＝只回「會做什麼」給前端確認視窗看，不寫任何東西。
+var RQ_OS_LABEL_ = { status: '進度', deposit_amt: '訂金', deposit_date: '訂金收款日', ship_date_est: '預計出貨日', ship_date_actual: '實際出貨日',
+  invoice_no: '發票號碼', invoice_date: '發票日', final_amt: '尾款', final_date: '尾款收款日', track_note: '追蹤備註', invoice_last5: '發票末五碼',
+  invoice_detail: '發票明細', invoice_photos: '發票照片', final_date_est: '尾款預計日', closed_at: '結案日', cust_lot: '客戶批號' };
+var RQ_STAGE_ = { quoted: 1, deposit: 2, production: 3, shipped: 4, invoiced: 5, paid: 6, closed: 7 };
+function rqBlank_(v) { return String(v == null ? '' : v).trim() === ''; }
+function rqQuoteRow_(quoteNo) {
+  var sh = ssApp_().getSheetByName(SHEET_MAIN);
+  if (!sh || sh.getLastRow() < 2) return null;
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, effW_(sh, MAIN_HEADERS)).getValues();
+  for (var i = 0; i < data.length; i++) {
+    if (String(data[i][MAIN_COLS.quoteNo - 1]) !== String(quoteNo)) continue;
+    var r = data[i];
+    return { row: i + 2, no: String(quoteNo), client: String(r[MAIN_COLS.clientName - 1] || ''), status: String(r[MAIN_COLS.status - 1] || ''),
+      gt: Math.round(Number(r[MAIN_COLS.grandTotal - 1]) || 0), by: MAIN_COLS.createdBy ? String(r[MAIN_COLS.createdBy - 1] || '') : '',
+      shipDate: MAIN_COLS.expectedShipDate ? fxCellStr_(r[MAIN_COLS.expectedShipDate - 1]) : '' };
+  }
+  return null;
+}
+function rqSetStatus_(quoteNo, status) {
+  var q = rqQuoteRow_(quoteNo);
+  if (!q) throw new Error('找不到報價單 ' + quoteNo);
+  var sh = ssApp_().getSheetByName(SHEET_MAIN);
+  sh.getRange(q.row, MAIN_COLS.status).setValue(status);
+  sh.getRange(q.row, MAIN_COLS.updatedAt).setValue(tpeNow_());
+}
+// 純報價的記號除了主表狀態，品項表 docopts 特殊列的 flavorList JSON 也有 quoteOnly——不拿掉的話，打開這張再按儲存又會變回純報價
+function rqClearQuoteOnly_(quoteNo) {
+  var sh = ssApp_().getSheetByName(SHEET_ITEMS);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  var lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    var data = sh.getRange(2, 1, sh.getLastRow() - 1, effW_(sh, ITEM_HEADERS)).getValues();
+    var n = 0;
+    data.forEach(function (r, i) {
+      if (String(r[ITEM_COLS.quoteNo - 1]) !== String(quoteNo) || String(r[ITEM_COLS.itemType - 1]) !== 'docopts') return;
+      var o = {}; try { o = JSON.parse(r[ITEM_COLS.flavorList - 1] || '{}') || {}; } catch (e) { o = {}; }
+      if (o.quoteOnly === undefined) return;
+      delete o.quoteOnly;
+      sh.getRange(i + 2, ITEM_COLS.flavorList).setValue(JSON.stringify(o)); n++;
+    });
+    return n;
+  } finally { lock.releaseLock(); }
+}
+function rqVfRows_() {
+  var sh = getOrCreateVerifyFormSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, VERIFY_FORM_HEADERS.length).getValues().map(function (r, i) {
+    var items = []; try { items = JSON.parse(r[VERIFY_FORM_COLS.items_json - 1] || '[]') || []; } catch (e) { items = []; }
+    var qty = 0; items.forEach(function (it) { qty += Number(it && it.thisShip) || 0; });
+    return { row: i + 2, id: String(r[VERIFY_FORM_COLS.id - 1] || ''), no: String(r[VERIFY_FORM_COLS.no - 1] || '').trim(),
+      ship: fxcYmd_(r[VERIFY_FORM_COLS.ship_date - 1] instanceof Date ? Utilities.formatDate(r[VERIFY_FORM_COLS.ship_date - 1], 'Asia/Taipei', 'yyyy-MM-dd') : r[VERIFY_FORM_COLS.ship_date - 1]), qty: qty };
+  });
+}
+function rqPlan_(oldNo, newNo, opts) {
+  opts = opts || {};
+  if (!oldNo || !newNo) return { ok: false, error: '缺少舊單號或新單號' };
+  if (oldNo === newNo) return { ok: false, error: '新舊單號一樣' };
+  var oq = rqQuoteRow_(oldNo), nq = rqQuoteRow_(newNo);
+  if (!oq) return { ok: false, error: '找不到舊單 ' + oldNo + '（自訂報價單不能用「取代舊單」）' };
+  if (!nq) return { ok: false, error: '找不到新單 ' + newNo + '（自訂報價單不能用「取代舊單」）' };
+  if (oq.status === '已刪除') return { ok: false, error: '舊單 ' + oldNo + ' 已經是「已刪除」了' };
+  if (nq.status === '已刪除') return { ok: false, error: '新單 ' + newNo + ' 是「已刪除」的單，不能拿來取代別張' };
+  var warn = [];
+  // 訂單追蹤
+  var osOld = null, osNew = null;
+  v2ReadAll_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS).forEach(function (r) {
+    if (String(r.quote_no) === oldNo) osOld = r;
+    if (String(r.quote_no) === newNo) osNew = r;
+  });
+  var skip = {}; (opts.skip || []).forEach(function (k) { skip[String(k).trim()] = 1; });
+  var fields = {}, carry = [];
+  if (osOld) {
+    ORDER_STATUS_HEADERS.forEach(function (h) {
+      if (h === 'quote_no' || h === 'updated_at' || h === 'grand_total' || skip[h]) return;
+      var v = osOld[h];
+      if (rqBlank_(v)) return;
+      var cur = osNew ? osNew[h] : '';
+      if (h === 'status') {
+        // 取消不帶；新單的進度比較後面就不動
+        if (String(v) === 'cancelled' || !RQ_STAGE_[String(v)]) return;
+        if (!rqBlank_(cur) && (RQ_STAGE_[String(cur)] || 0) >= RQ_STAGE_[String(v)]) return;
+      } else if (!rqBlank_(cur)) return;
+      fields[h] = v; carry.push({ field: h, label: RQ_OS_LABEL_[h] || h, value: String(v) });
+    });
+  }
+  if ((osOld || osNew) && nq.gt > 0 && (!osNew || Math.round(Number(osNew.grand_total) || 0) !== nq.gt)) fields.grand_total = nq.gt;
+  var depV = fields.deposit_amt !== undefined ? fields.deposit_amt : (osNew ? osNew.deposit_amt : '');
+  var finV = fields.final_amt !== undefined ? fields.final_amt : (osNew ? osNew.final_amt : '');
+  if (!rqBlank_(depV) && !rqBlank_(finV) && nq.gt > 0 && Math.round(Number(depV) + Number(finV)) !== nq.gt)
+    warn.push('訂金 ' + depV + '＋尾款 ' + finV + '＝' + Math.round(Number(depV) + Number(finV)) + '，跟新單總計 ' + nq.gt + ' 不一樣，請到「訂單追蹤」確認');
+  // 廠務連結
+  var lOld = null, lNew = null;
+  fxLinksAll_().forEach(function (l) { if (String(l.quote_no) === oldNo) lOld = l; if (String(l.quote_no) === newNo) lNew = l; });
+  var fxNo = lOld ? String(lOld.factory_order_no || '').trim() : '';
+  var oldDead = !!(lOld && String(lOld.factory_status || '') === '廠務已刪除');
+  var newFx = lNew ? String(lNew.factory_order_no || '').trim() : '';
+  var newAlive = !!(newFx && String(lNew.factory_status || '') !== '廠務已刪除');
+  var link = null;
+  if (fxNo && !oldDead) {
+    if (newAlive && newFx !== fxNo) return { ok: false, error: '新單 ' + newNo + ' 已經連著廠務訂單 ' + newFx + '，舊單連的是 ' + fxNo + '：一張報價單只能連一張廠務訂單，請先跟同仁確認要留哪張廠務單' };
+    if (newFx !== fxNo) link = { factory_order_no: fxNo, factory_ai: String(lOld.replaced_from || '').trim() || oldNo };
+  } else if (fxNo && oldDead) warn.push('舊單連的廠務訂單 ' + fxNo + ' 在廠務已經被刪掉了，連結不搬');
+  // 出貨紀錄：同步寫的 [FX:廠務單:N] 列跟著連結走；勾了驗收單就連 [VF:舊單:N] 列一起
+  var moveVf = String(opts.move_vf || '') === '1' || opts.move_vf === true;
+  var shipMove = [];
+  v2ReadAll_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS).forEach(function (s) {
+    if (String(s.quote_no) !== oldNo) return;
+    var note = String(s.note || '');
+    var isFx = !!(link && fxShipTagSeq_(note, link.factory_order_no) !== null);
+    var isVf = note.indexOf('[VF:' + oldNo + ':') >= 0;
+    if (isFx || (moveVf && isVf)) shipMove.push({ id: String(s.id), note: moveVf ? note.split('[VF:' + oldNo + ':').join('[VF:' + newNo + ':') : note, date: String(s.ship_date_actual || s.ship_date_est || '') });
+  });
+  // 驗收單留底
+  var vfOld = [], vfNew = 0;
+  try { rqVfRows_().forEach(function (v) { if (v.no === oldNo) vfOld.push(v); else if (v.no === newNo) vfNew++; }); } catch (e) {}
+  var vfQty = vfOld.reduce(function (a, v) { return a + v.qty; }, 0);
+  if (vfOld.length && !moveVf) warn.push('舊單有 ' + vfOld.length + ' 張驗收單留底（共 ' + vfQty + ' 瓶）沒有搬：跟著舊單作廢，新單的「已出貨」不會算到');
+  // 發票（第 2 張起，order_invoices）：新單已有同號碼的不搬
+  var invMove = [];
+  try {
+    var invAll = v2ReadAll_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS), newInv = {};
+    invAll.forEach(function (x) { if (String(x.quote_no) === newNo && !rqBlank_(x.invoice_no)) newInv[String(x.invoice_no).trim()] = 1; });
+    invAll.forEach(function (x) { if (String(x.quote_no) === oldNo && !newInv[String(x.invoice_no || '').trim()]) invMove.push(String(x.id)); });
+  } catch (e) {}
+  return { ok: true,
+    old: { no: oldNo, client: oq.client, status: oq.status, gt: oq.gt, by: oq.by },
+    'new': { no: newNo, client: nq.client, status: nq.status, gt: nq.gt, by: nq.by },
+    to_order: nq.status === '純報價',
+    os: { carry: carry, create: !osNew && Object.keys(fields).length > 0, grand_total: fields.grand_total !== undefined ? fields.grand_total : '' },
+    link: link, ship_move: shipMove.length, inv_move: invMove.length,
+    vf: { count: vfOld.length, qty: vfQty, move: moveVf && vfOld.length > 0, new_count: vfNew },
+    warn: warn,
+    _fields: fields, _ships: shipMove, _inv: invMove, _vf: vfOld, _nq: nq };
+}
+function rqPublic_(p) { var o = {}; Object.keys(p).forEach(function (k) { if (k.charAt(0) !== '_') o[k] = p[k]; }); return o; }
+function handleReplaceQuote_(params) {
+  var oldNo = String(params.old_no || params.oldNo || '').trim(), newNo = String(params.new_no || params.newNo || '').trim();
+  var skip = params.skip;
+  if (typeof skip === 'string') { try { skip = JSON.parse(skip); } catch (e) { skip = skip.split(/[,，、\s]+/); } }
+  var plan = rqPlan_(oldNo, newNo, { skip: Array.isArray(skip) ? skip : [], move_vf: params.move_vf });
+  if (!plan.ok) return plan;
+  if (String(params.dry || '') === '1') { var pv = rqPublic_(plan); pv.dry = true; return pv; }
+  var done = [], now = tpeNow_(), linkRes = null;
+  var snap = null; try { snap = getQuoteWithItems_(oldNo); } catch (e) { snap = null; }
+  try {
+    // ① 新單是純報價 → 轉正式單（主表狀態＋docopts 的 quoteOnly）
+    if (plan.to_order) { rqSetStatus_(newNo, '草稿'); rqClearQuoteOnly_(newNo); done.push('新單由純報價轉成正式單'); }
+    // ② 訂單追蹤（新單空白的欄位才帶舊單的值；總額用新單的）
+    if (Object.keys(plan._fields).length) { handleUpdateOrderStatus_({ quote_no: newNo, fields: plan._fields }); done.push('訂單追蹤'); }
+    // ③ 廠務連結：舊單那列改掛新單（一張廠務單只留一列）；新單原本那列（沒連東西或連的已被刪）讓位
+    if (plan.link) {
+      var lsh = v2Sheet_(SHEET_FACTORY_LINKS, FACTORY_LINK_HEADERS);
+      var H = function (h) { return FACTORY_LINK_HEADERS.indexOf(h); };
+      var rNew = v2FindRow_(SHEET_FACTORY_LINKS, FACTORY_LINK_HEADERS, 'quote_no', newNo);
+      if (rNew !== -1) lsh.deleteRow(rNew);
+      var rOld = v2FindRow_(SHEET_FACTORY_LINKS, FACTORY_LINK_HEADERS, 'quote_no', oldNo);
+      if (rOld === -1) throw new Error('找不到舊單的廠務連結列');
+      var cur = lsh.getRange(rOld, 1, 1, FACTORY_LINK_HEADERS.length).getValues()[0];
+      var ai = plan.link.factory_ai;
+      cur[H('quote_no')] = newNo; cur[H('source')] = 'replace'; cur[H('replaced_from')] = ai; cur[H('updated_at')] = now;
+      cur[H('note')] = '取代舊單 ' + oldNo + '（廠務的對應報價單號還是 ' + ai + '）';
+      lsh.getRange(rOld, 1, 1, FACTORY_LINK_HEADERS.length).setValues([cur]);
+      // 試著把廠務的對應報價單號也改成新單：廠務 API 目前不給改已對應的單號，失敗是預期的（靠 replaced_from 認）；成功就不用再靠它
+      var mk = fxCall_('extMarkImported', { orderNo: plan.link.factory_order_no, quoteNo: newNo });
+      if (mk && mk.ok) {
+        lsh.getRange(rOld, H('replaced_from') + 1).setValue('');
+        lsh.getRange(rOld, H('note') + 1).setValue('取代舊單 ' + oldNo + '（廠務的對應報價單號已改成 ' + newNo + '）');
+      }
+      linkRes = { factory_order_no: plan.link.factory_order_no, factory_ai: (mk && mk.ok) ? newNo : ai, factory_updated: !!(mk && mk.ok) };
+      done.push('廠務連結 ' + plan.link.factory_order_no);
+    }
+    // ④ 出貨紀錄搬到新單、批次序號依日期重排
+    if (plan._ships.length) {
+      var ssh = v2Sheet_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS);
+      var iQ = ORDER_SHIP_HEADERS.indexOf('quote_no') + 1, iN = ORDER_SHIP_HEADERS.indexOf('note') + 1, iU = ORDER_SHIP_HEADERS.indexOf('updated_at') + 1, iS = ORDER_SHIP_HEADERS.indexOf('seq') + 1;
+      plan._ships.forEach(function (x) {
+        var r = v2FindRow_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS, 'id', x.id); if (r === -1) return;
+        ssh.getRange(r, iQ).setValue(newNo); ssh.getRange(r, iN).setValue(x.note); ssh.getRange(r, iU).setValue(now);
+      });
+      var mine = v2ReadAll_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS).filter(function (s) { return String(s.quote_no) === newNo; });
+      mine.sort(function (a, b) {
+        var da = String(a.ship_date_actual || a.ship_date_est || ''), db = String(b.ship_date_actual || b.ship_date_est || '');
+        return da < db ? -1 : (da > db ? 1 : String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      });
+      mine.forEach(function (s, i) { if (Number(s.seq) !== i + 1) { var r2 = v2FindRow_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS, 'id', s.id); if (r2 !== -1) ssh.getRange(r2, iS).setValue(i + 1); } });
+      done.push('出貨紀錄 ' + plan._ships.length + ' 筆');
+    }
+    // ⑤ 發票（第 2 張起）
+    if (plan._inv.length) {
+      var ish = v2Sheet_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS), iq2 = ORDER_INV_HEADERS.indexOf('quote_no') + 1;
+      plan._inv.forEach(function (id) { var r3 = v2FindRow_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS, 'id', id); if (r3 !== -1) ish.getRange(r3, iq2).setValue(newNo); });
+      done.push('發票紀錄 ' + plan._inv.length + ' 筆');
+    }
+    // ⑥ 驗收單留底（勾了才搬）
+    if (plan.vf.move) {
+      var vsh = getOrCreateVerifyFormSheet_();
+      var ids = {}; plan._vf.forEach(function (v) { ids[v.id] = 1; });
+      rqVfRows_().forEach(function (v) { if (ids[v.id] && v.no === oldNo) vsh.getRange(v.row, VERIFY_FORM_COLS.no).setValue(newNo); });
+      done.push('驗收單留底 ' + plan._vf.length + ' 張');
+    }
+    // ⑦ 舊單作廢（不刪圖片、不動舊單的訂單追蹤列）；行事曆跟著換
+    rqSetStatus_(oldNo, '已刪除');
+    done.push('舊單作廢');
+  } catch (e) {
+    try { logChange_('replaceQuoteFailed', newNo, { old_no: oldNo, done: done, error: String(e && e.message || e) }); } catch (e2) {}
+    return { ok: false, error: '做到一半失敗：' + (e && e.message || e) + '。已完成：' + (done.join('、') || '（還沒動到資料）') + (done.indexOf('舊單作廢') < 0 ? '；舊單還沒作廢，可以再按一次' : ''), done: done };
+  }
+  try { upsertShipCalendar_(oldNo, '', ''); } catch (e) {}
+  if (plan.to_order) { try { upsertShipCalendar_(newNo, plan._nq.client, plan._nq.shipDate); } catch (e) {} }
+  try { logChange_('deleteQuote', oldNo, snap || { note: '取代舊單時讀不到內容' }); } catch (e) {}
+  try { logChange_('replaceQuote', newNo, { old_no: oldNo, carried: plan._fields, link: linkRes, ships: plan._ships.length, inv: plan._inv.length, vf: plan.vf.move ? plan._vf.length : 0, to_order: plan.to_order }); } catch (e) {}
+  var out = rqPublic_(plan);
+  out.done = done; out.link_result = linkRes;
+  if (linkRes && !linkRes.factory_updated) out.warn = out.warn.concat(['廠務訂單 ' + linkRes.factory_order_no + ' 的「對應報價單號」還是 ' + linkRes.factory_ai + '（廠務那邊改不了），報價系統這邊已經改認 ' + newNo + '，同步、更新廠務訂單都照常']);
+  return out;
+}
+
+// ── 驗收單「取代舊留底」：存新、刪舊一次做完 ───────────────────────────────
+// action: replaceVerifyForm {record, replace_id}
+//   原本前端分兩次叫（saveVerifyForm 再 deleteVerifyForm），刪舊那次失敗（例：前端拿的是舊的紀錄ID、或一般帳號沒有刪除權限）照樣顯示「已更新」→ 同一張單留底兩筆。
+//   ・舊那筆找不到：寄售單號（CS- 開頭，一趟一個號）改取代同單號最新那筆；報價單的單號一張單有好幾趟、不猜 → 存成新的一筆並回 warn
+//   ・刪舊失敗 → 把剛存的新筆撤掉、回錯誤（維持原狀）
+//   ・只准取代同一個單號的留底（不能拿來刪別張單的）；一般帳號也能用（取代＝修改，舊內容會留在 change_log）
+function handleReplaceVerifyForm_(params) {
+  var rec = (params && params.record) || {};
+  var oldId = String((params && (params.replace_id || params.replaceId)) || '').trim();
+  if (!oldId) return handleSaveVerifyForm_(params);
+  var no = String(rec.no == null ? '' : rec.no).trim();
+  if (!no) return { ok: false, error: '缺少單號' };
+  var rows = rqVfRows_();
+  var target = null, fellBack = false;
+  rows.forEach(function (v) { if (v.id === oldId) target = v; });
+  if (!target && /^CS-/.test(no)) {
+    rows.forEach(function (v) { if (v.no === no) target = v; });   // 表是依時間往下加的，最後一筆＝最新
+    fellBack = !!target;
+  }
+  if (target && target.no !== no) return { ok: false, error: '要取代的那筆留底是單號 ' + target.no + '，跟這張 ' + no + ' 不同，這次沒有存' };
+  var saved = handleSaveVerifyForm_(params);
+  if (!saved || !saved.ok) return saved || { ok: false, error: '存檔失敗' };
+  if (!target) {
+    try { logChange_('replaceVerifyForm', no, { new_id: saved.id, old_id: oldId, replaced: false }); } catch (e) {}
+    return { ok: true, id: saved.id, replaced: false, warn: '找不到要取代的那筆舊留底（可能已經被取代或刪除），這次存成新的一筆；請到「驗收單留底」看一下單號 ' + no + ' 有沒有重複' };
+  }
+  try { handleDeleteVerifyForm_({ id: target.id }); }
+  catch (e) {
+    var undo = '';
+    try { handleDeleteVerifyForm_({ id: saved.id }); } catch (e2) { undo = '；剛存的新筆也沒撤掉（' + (e2 && e2.message || e2) + '），請到「驗收單留底」刪掉重複的那筆'; }
+    return { ok: false, error: '舊留底刪除失敗（' + (e && e.message || e) + '），這次沒有存' + undo };
+  }
+  try { logChange_('replaceVerifyForm', no, { new_id: saved.id, old_id: target.id, fell_back: fellBack }); } catch (e) {}
+  return { ok: true, id: saved.id, replaced: true, old_id: target.id, fell_back: fellBack };
 }
