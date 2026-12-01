@@ -459,7 +459,7 @@ function previewVerifyPdf(mode){
   toast('這只是預覽，不會留底；要正式送出請按下方「產生」按鈕','ok');
 }
 /* 產生驗收單時，把這次的出貨紀錄留底到後台（fire-and-forget，失敗不擋前端）。
-   編輯模式（VF_EDIT_ID 有值）＝「取代」：先存新留底，成功後刪掉舊的那筆，再重整驗收管理清單。 */
+   編輯模式（VF_EDIT_ID 有值）＝「取代」：後端 replaceVerifyForm 存新、刪舊一次做完，再重整驗收管理清單。 */
 function saveVerifyFormRecord(d){
   try{
     /* ⚠⚠ 2026-09-07 Molly 回報「我已經產出過出貨單且完成出貨了，訂單進度卻沒有跟著更改」——
@@ -477,13 +477,19 @@ function saveVerifyFormRecord(d){
       items:(d.rows||[]).map(r=>({ name:r.name, lot:r.lot, vol:r.vol, mfg:r.mfg, thisShip:r.thisShip, ordered:r.ordered, shipped:r.shipped })) };
     /* 複檢 2026-08-06 #23：留底存檔原本失敗完全不出聲，使用者不會知道這批沒留底——
        下次開驗收單就算不到這批，「已出貨」歸零、「本次出貨」又帶成全部數量。改成明確提示。 */
-    apiCall({action:'saveVerifyForm', token:AUTH_TOKEN, record}).then(res=>{
-      if(!(res&&res.ok)){ toast('⚠ 這批的驗收單留底沒有存成功，下次開驗收單不會算到這批出貨量，請再產生一次','err'); return; }
+    /* 2026-12-01（報價系統複檢）：「取代」原本分兩次叫（存新、再刪舊），刪舊回 ok:false（例：拿到的是已被取代的舊紀錄ID、
+       一般帳號沒有刪除權限）也照樣顯示「已更新」→ 同一張單留底兩筆。改成後端 replaceVerifyForm 一次做完：
+       刪舊失敗會把新的撤掉、維持原狀並回錯誤；找不到舊那筆會存成新的一筆並回 warn。 */
+    apiCall(editId ? {action:'replaceVerifyForm', token:AUTH_TOKEN, record, replace_id:editId} : {action:'saveVerifyForm', token:AUTH_TOKEN, record}).then(res=>{
+      if(!(res&&res.ok)){
+        toast(editId ? '⚠ 驗收單留底沒有更新：'+((res&&res.error)||'不明原因')+'（原本那筆還在；要更新請再按一次「產生」）'
+                     : '⚠ 這批的驗收單留底沒有存成功，下次開驗收單不會算到這批出貨量，請再產生一次','err');
+        return;
+      }
       if(!editId) return;
-      return apiCall({action:'deleteVerifyForm', token:AUTH_TOKEN, id:editId})
-        .then(()=>{ toast('驗收單留底已更新（新版已取代舊紀錄）','ok'); })
-        .catch(()=>{ toast('新留底已存，但舊紀錄刪除失敗，請到「驗收單留底」手動刪掉舊的那筆','err'); })
-        .then(()=>{ try{ if(typeof loadVerifyMgmt==='function') loadVerifyMgmt(true); }catch(_){} });
+      if(res.replaced) toast('驗收單留底已更新（新版已取代舊紀錄）','ok');
+      else toast('⚠ '+(res.warn||'新留底已存，但沒找到要取代的舊紀錄，請到「驗收單留底」確認有沒有重複'),'err');
+      try{ if(typeof loadVerifyMgmt==='function') loadVerifyMgmt(true); }catch(_){}
     }).catch(()=>{
       toast('⚠ 這批的驗收單留底沒有存成功（連線問題），下次開驗收單不會算到這批出貨量，請確認後再產生一次','err');
     });
@@ -944,7 +950,7 @@ function generateConsignVerifyPdf(){
 }
 /* 存留底：跟報價單那套一樣存進「驗收單紀錄」（saveVerifyForm），額外多存 client 欄
    （報價單那套的客戶是靠單號查報價單歸戶，寄售這批沒有報價單可查，直接存客戶名）。
-   編輯模式（CONSIGN_VF_EDIT_ID 有值）＝取代：先存新的，成功後刪舊的那筆。 */
+   編輯模式（CONSIGN_VF_EDIT_ID 有值）＝取代：後端 replaceVerifyForm 存新、刪舊一次做完。 */
 /* 2026-11-26：留底存好後，寄售頁上的鈕跟著更新（明細的「補開／查看驗收單」、廠務待出貨的「先開／查看驗收單」）；
    畫面上沒有那些鈕（人在別頁）就不多打一次 API */
 function csVfAfterSaved(){
@@ -968,13 +974,18 @@ function saveConsignVerifyFormRecord(d){
       items:(d.rows||[]).map(r=>({ name:r.name, lot:String(r.lot||'').trim(), vol:r.vol, mfg:csVfYmd(r.mfg)||String(r.mfg||'').trim(), thisShip:parseFloat(r.qty)||0, ordered:parseFloat(r.qty)||0, shipped:0, taster:r.taster?1:0 })) };
     /* 複檢 2026-08-06 #23：留底存檔原本失敗完全不出聲，使用者不會知道這批沒留底——
        下次開驗收單就算不到這批，「已出貨」歸零、「本次出貨」又帶成全部數量。改成明確提示。 */
-    apiCall({action:'saveVerifyForm', token:AUTH_TOKEN, record}).then(res=>{
-      if(!(res&&res.ok)){ toast('⚠ 這批的驗收單留底沒有存成功，下次開驗收單不會算到這批出貨量，請再產生一次','err'); return; }
+    // 2026-12-01：取代改走後端 replaceVerifyForm 一次做完（見 saveVerifyFormRecord 的說明）；寄售單號一趟一個號，舊紀錄ID 過期時後端會改取代同單號最新那筆
+    apiCall(editId ? {action:'replaceVerifyForm', token:AUTH_TOKEN, record, replace_id:editId} : {action:'saveVerifyForm', token:AUTH_TOKEN, record}).then(res=>{
+      if(!(res&&res.ok)){
+        toast(editId ? '⚠ 驗收單留底沒有更新：'+((res&&res.error)||'不明原因')+'（原本那筆還在；要更新請再按一次「產生驗收單」）'
+                     : '⚠ 這批的驗收單留底沒有存成功，下次開驗收單不會算到這批出貨量，請再產生一次','err');
+        return;
+      }
       if(!editId){ csVfAfterSaved(); return; }
-      return apiCall({action:'deleteVerifyForm', token:AUTH_TOKEN, id:editId})
-        .then(()=>{ toast('驗收單留底已更新（新版已取代舊紀錄）','ok'); })
-        .catch(()=>{ toast('新留底已存，但舊紀錄刪除失敗，請到「驗收單留底」手動刪掉舊的那筆','err'); })
-        .then(()=>{ try{ if(typeof loadVerifyMgmt==='function') loadVerifyMgmt(true); }catch(_){} csVfAfterSaved(); });
+      if(res.replaced) toast('驗收單留底已更新（新版已取代舊紀錄）','ok');
+      else toast('⚠ '+(res.warn||'新留底已存，但沒找到要取代的舊紀錄，請到「驗收單留底」確認有沒有重複'),'err');
+      try{ if(typeof loadVerifyMgmt==='function') loadVerifyMgmt(true); }catch(_){}
+      csVfAfterSaved();
     }).catch(()=>{
       toast('⚠ 這批的驗收單留底沒有存成功（連線問題），下次開驗收單不會算到這批出貨量，請確認後再產生一次','err');
     });
