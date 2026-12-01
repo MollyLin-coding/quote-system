@@ -86,7 +86,7 @@ const LEDGER_SHIPPED = [
     window.PENDING = PENDING.map(o => JSON.parse(JSON.stringify(o))); window.PENDING_FAIL = '';
     window.LEDGER = LEDGER0.map(r => ({ ...r }));
     window.VF = []; window.VF_SEQ = 0;
-    const isWrite = a => ['saveVerifyForm', 'deleteVerifyForm', 'factoryConsignSync', 'saveFactoryMap', 'saveConsignCustomer'].includes(a);
+    const isWrite = a => ['saveVerifyForm', 'deleteVerifyForm', 'replaceVerifyForm', 'factoryConsignSync', 'saveFactoryMap', 'saveConsignCustomer'].includes(a);
     window.apiCall = async (payload) => {
       window.CALLS.push(JSON.parse(JSON.stringify(payload)));
       if (isWrite(payload.action) && typeof rcClear === 'function') rcClear();   // 真的 apiCall 對寫入 action 會清讀取快取，這裡照做
@@ -102,6 +102,11 @@ const LEDGER_SHIPPED = [
                                       window.VF.push({ id, created_at: '2026-11-26T15:00:0' + window.VF_SEQ + '+08:00', no: r.no, lot: r.lot || '', ship_date: r.shipDate, pm: r.pm || '', boxes: 0, items: r.items, client: r.client });
                                       return { ok: true, id }; }
         case 'deleteVerifyForm':    window.VF = window.VF.filter(f => f.id !== payload.id); return { ok: true };
+        // 2026-12-01：取代改走後端 replaceVerifyForm（存新、刪舊一次做完）——模擬後端：舊 ID 在就刪
+        case 'replaceVerifyForm':   { const id = 'VF' + (++window.VF_SEQ); const r = payload.record; const had = window.VF.some(f => f.id === payload.replace_id);
+                                      window.VF.push({ id, created_at: '2026-11-26T15:00:0' + window.VF_SEQ + '+08:00', no: r.no, lot: r.lot || '', ship_date: r.shipDate, pm: r.pm || '', boxes: 0, items: r.items, client: r.client });
+                                      window.VF = window.VF.filter(f => f.id !== payload.replace_id);
+                                      return had ? { ok: true, id, replaced: true, old_id: payload.replace_id } : { ok: true, id, replaced: false, warn: '找不到要取代的那筆舊留底' }; }
         case 'getFactoryConsignDealers': return { ok: true, configured: window.FX_CONFIGURED, dealers: window.FX_CONFIGURED ? DEALERS : [], map: window.FX_MAP, lastSync: '2026-11-26T14:18:00+08:00', since: '2026-09-16 00:00:00' };
         case 'getFactoryConsignPending': if (window.PENDING_FAIL) return { ok: false, error: window.PENDING_FAIL };
                                     return { ok: true, configured: true, orders: window.PENDING, unmapped: {}, at: '2026-11-26T15:00:00+08:00' };
@@ -255,7 +260,7 @@ const LEDGER_SHIPPED = [
   // 改數量再產生一次 → 新留底取代舊的（單號不變、只剩一筆）
   await page.evaluate(() => { const q = document.querySelector('#cs-vf-rows input[data-k="qty"]'); q.value = '18'; q.dispatchEvent(new Event('input', { bubbles: true })); q.dispatchEvent(new Event('change', { bubbles: true })); window.CALLS = []; window.TOASTS = []; generateConsignVerifyPdf(); });
   await page.waitForTimeout(700);
-  const f2 = await page.evaluate(() => ({ vf: window.VF.map(f => f.id + '|' + f.no + '|' + f.items[0].thisShip), del: window.CALLS.some(c => c.action === 'deleteVerifyForm' && c.id === 'VF1'),
+  const f2 = await page.evaluate(() => ({ vf: window.VF.map(f => f.id + '|' + f.no + '|' + f.items[0].thisShip), del: window.CALLS.some(c => c.action === 'replaceVerifyForm' && c.replace_id === 'VF1'),
     btn: ([...document.querySelectorAll('#cs-fxpending-body .cs-pvfbtn')].find(b => b.dataset.no === 'CS-6-20261123900101') || {}).textContent }));
   check('F3 改完再產生 → 新版取代舊留底（同單號只剩一筆、數量 18）、鈕還是「查看驗收單」', f2.del && f2.vf.length === 1 && f2.vf[0] === 'VF2|CS-6-20261123900101|18' && f2.btn === '查看驗收單');
 
