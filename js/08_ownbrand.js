@@ -433,7 +433,8 @@ async function csFxPendingVerify(i){
   let editId=null, shipDate=(d0&&d0>=today)?d0:today, handler=o.pm||'', note=csFxBranchOf(CS_CUR, o.dealer);
   let rows=(o.items||[]).map(it=>({ name:it.name||'', vol:it.vol||'', qty:parseFloat(it.qty)||0 }));
   try{
-    const d=await readCall({action:'listVerifyForms', token:AUTH_TOKEN, filters:{}});
+    // 2026-12-01：一定要重抓最新的留底清單（force）——快取裡可能還是已被取代的那筆，拿它的 ID 去取代會刪不到、留底變兩筆（261123-001 就是這樣）
+    const d=await readCall({action:'listVerifyForms', token:AUTH_TOKEN, filters:{}}, true);
     const f=((d&&d.records)||[]).find(x=>String(x.no||'').trim()===no);
     if(f){
       editId=String(f.id);
@@ -645,7 +646,7 @@ async function csReopenVerify(i){
   const c=curConsignCustomer();
   let editId=null, rows=b.rows, shipDate=b.date, handler='', note=b.note, hit=null;
   try{
-    const d=await readCall({action:'listVerifyForms', token:AUTH_TOKEN, filters:{}});
+    const d=await readCall({action:'listVerifyForms', token:AUTH_TOKEN, filters:{}}, true);   // 2026-12-01：重抓最新（同上）
     // 用「最新的留底清單」對全部批次重新配對一次（跟明細鈕同一套算法、同樣的輸入＝同樣的結果；
     // 不能只算這一批，會把別批的舊留底搶過來）
     hit=csLedAssignVf((d&&d.records)||[], CS_LED_BATCHES.map(x=>x.no), csLedAltMap())[b.no]||null;
