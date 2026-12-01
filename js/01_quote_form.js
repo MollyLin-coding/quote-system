@@ -36,9 +36,17 @@ function updateOrdProgVisibility(){
   }
   // 2026-08-28：「另存新單」鈕只在編輯既有單時顯示（新單直接按儲存就好）
   { const b=document.getElementById('btn-saveas'); if(b) b.style.display=editing?'':'none'; }
+  // 2026-12-01：「取代舊單」區塊（只有老闆帳號看得到；02_core_api.js）
+  if(typeof rqUpdateBlock==='function') rqUpdateBlock();
 }
 /* 2026-08-28：純報價單勾選（僅報價、不建訂單追蹤／行事曆）＋報價單稅金顯示切換 */
-function onQuoteOnlyChange(){ FORM_DIRTY=true; updateOrdProgVisibility(); }
+function onQuoteOnlyChange(){
+  FORM_DIRTY=true;
+  // 2026-12-01：純報價跟「取代舊單」互斥（取代＝要接手訂單，純報價不是訂單）
+  const qo=document.getElementById('f-quoteonly'), rp=document.getElementById('f-replace');
+  if(qo&&qo.checked&&rp&&rp.checked){ rp.checked=false; if(typeof onReplaceChange==='function') onReplaceChange(false); toast('純報價單不能取代舊單（取代＝接手訂單），「取代舊單」的勾已經取消','ok'); }
+  updateOrdProgVisibility();
+}
 function onTaxDisplayChange(){
   FORM_DIRTY=true;
   const v=(document.getElementById('f-taxdisplay')||{}).value||'';
@@ -1315,6 +1323,7 @@ function resetAll(skipConfirm){
   { const st=document.getElementById('ob-storage'); if(st) st.checked=false; const ta=document.getElementById('ob-storage-terms'); if(ta) ta.style.display='none'; }
   { const qo=document.getElementById('f-quoteonly'); if(qo) qo.checked=false; const h=document.getElementById('taxdisp-hint'); if(h) h.textContent='';
     if(typeof QUOTE_WAS_QO!=='undefined') QUOTE_WAS_QO=false; } // 純報價勾選回預設（稅金顯示 select 由上方通用迴圈清回''＝含稅）
+  if(typeof rqResetFields==='function') rqResetFields();   // 2026-12-01：「取代舊單」勾選與單號清掉
   if(typeof obFillTiers==='function') obFillTiers(null,true);
   botDedCache={}; botLogoCache={}; botLotCache={}; botGiftCache={};
   colDed=false; colLogo=false; colLot=false; colGift=false;
