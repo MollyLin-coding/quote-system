@@ -609,3 +609,80 @@ body.role-general [data-owner-only]{display:none!important}
 .ct-tpl summary{cursor:pointer;color:#22241F;font-weight:600}
 .ct-tpl .fi{max-width:420px}
 @media (max-width:640px){ .ct-prod th,.ct-prod td{padding:4px 3px} }
+
+/* ===== 2026-12-02 報價紀錄整理：加寬、正式訂單／純報價切換、月份分段、按鈕固定位置、⋯選單 ===== */
+#page-records .rec-wrap{max-width:1200px}
+.rec-seg{display:inline-flex;border:1px solid var(--bd);border-radius:9px;overflow:hidden;background:var(--wh)}
+.rec-seg-btn{background:none;border:none;padding:8px 14px;font-size:12.5px;font-family:inherit;color:var(--sub);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.rec-seg-btn+.rec-seg-btn{border-left:1px solid var(--bd)}
+.rec-seg-btn:hover{color:var(--ink);background:var(--bg)}
+.rec-seg-btn.on{background:var(--ink);color:#fff;font-weight:600}
+.rec-seg-n{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--bg);color:var(--sub);font-variant-numeric:tabular-nums}
+.rec-seg-btn.on .rec-seg-n{background:rgba(255,255,255,.18);color:#fff}
+.rec-list tr.rec-month td{background:var(--bg);padding:8px 14px;font-size:12px;border-bottom:1px solid var(--bd)}
+.rec-month-t{font-weight:700;color:var(--ink);letter-spacing:.5px}
+.rec-month-s{margin-left:12px;color:var(--hint)}
+.rec-list tr.is-qo td{background:#FCFBF8}
+.rec-list tr.is-qo .rec-cli{color:var(--sub)}
+.rec-list td.rec-type{white-space:nowrap}
+.rec-stage{display:inline-block;margin-left:6px;font-size:10.5px;font-weight:600;color:var(--sub);white-space:nowrap}
+.rec-stage::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#B9B6A8;margin-right:4px;vertical-align:1px}
+.rec-stage.st-deposit::before,.rec-stage.st-production::before{background:#C7963A}
+.rec-stage.st-shipped::before,.rec-stage.st-invoiced::before{background:#3D7FB0}
+.rec-stage.st-paid::before,.rec-stage.st-closed::before{background:#2E7D4F}
+.rec-stage.st-cancelled{color:#B0453F}.rec-stage.st-cancelled::before{background:#B0453F}
+.rec-list td.rec-actions{font-size:0}
+.rec-list td.rec-actions>*{vertical-align:middle;font-size:11px}
+.rec-list td.rec-actions .rec-act-btn{margin:0 5px 0 0}
+.rec-act-slot{display:inline-block;width:52px;margin-right:5px}
+.rec-act-btn.rec-more{border-color:transparent;color:var(--hint);font-size:15px !important;line-height:1;padding:3px 8px;letter-spacing:1px}
+.rec-act-btn.rec-more:hover{border-color:var(--bd);color:var(--ink)}
+.rec-more-menu{display:none;position:fixed;z-index:3000;min-width:140px;background:var(--wh);border:1px solid var(--bd);border-radius:8px;box-shadow:0 8px 24px rgba(40,38,30,.16);padding:4px}
+.rec-more-menu button{display:flex;align-items:center;gap:7px;width:100%;background:none;border:none;padding:8px 10px;font-size:12.5px;font-family:inherit;color:var(--ink);cursor:pointer;border-radius:6px;text-align:left}
+.rec-more-menu button:hover{background:var(--bg)}
+.rec-more-menu button.del{color:#B0453F}
+@media (max-width:760px){
+  .rec-act-slot{display:none}
+  .rec-list tr.rec-month td{display:block}
+}
+
+/* ===== 2026-12-02 填單頁整理：卡片間距、報價單資訊緊湊排、價格模式併入總計、右側小結 ===== */
+#page-new.on{display:flex;flex-direction:column;gap:14px}
+.qf-info1{grid-template-columns:1.3fr .6fr 1.1fr 1.1fr 1fr}
+.qf-info2{grid-template-columns:1fr 1fr 1fr}
+.qf-chk{display:flex !important;align-items:center;gap:6px;cursor:pointer;font-weight:400 !important;font-size:12px !important;color:var(--sub) !important;margin-top:6px}
+.qf-chk input{width:auto;margin:0}
+.qf-taxbar{background:var(--bg);border-bottom:1px solid var(--bd);padding:4px 0}
+.qf-taxbar .tax-toggle{background:transparent}
+#qs-side{display:none}
+@media (min-width:1280px){
+  #page-new.on{display:grid;grid-template-columns:minmax(0,920px) 268px;column-gap:20px;row-gap:14px;max-width:1240px;align-items:start}
+  #page-new.on>*{grid-column:1}
+  #page-new.on>#qs-side{display:block;grid-column:2;grid-row:1/span 60;position:sticky;top:100px;align-self:start}
+}
+.qs-card{background:var(--wh);border:1px solid var(--bd);border-radius:var(--rad-lg);padding:16px}
+.qs-h{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.qs-tag{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:10px;background:#F3ECDD;color:#7A5A1E}
+.qs-tag.new{background:#EAF1ED;color:#23402E}
+.qs-lot{font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;background:var(--gold-deep);color:#fff}
+.qs-cli{font-size:15px;font-weight:700;color:var(--ink);line-height:1.35;word-break:break-all}
+.qs-empty{color:var(--hint);font-weight:500;font-size:13px}
+.qs-sub{font-size:11.5px;color:var(--sub);margin-top:3px}
+.qs-sec{border-top:1px solid var(--bd);margin-top:12px;padding-top:10px}
+.qs-r{display:flex;justify-content:space-between;font-size:12px;color:var(--sub);padding:2px 0;font-variant-numeric:tabular-nums}
+.qs-r b{color:var(--ink);font-weight:600}
+.qs-r.qs-tot{margin-top:4px;padding-top:6px;border-top:1px dashed var(--bd);font-size:13px}
+.qs-r.qs-tot b{color:var(--gold-deep);font-size:16px;font-weight:700}
+.qs-pay-h{display:flex;justify-content:space-between;font-size:11px;color:var(--hint);font-weight:600;margin-bottom:4px}
+.qs-pay-h span{color:var(--ink);font-weight:600}
+.qs-note{font-size:11px;color:var(--gold-deep);margin-top:4px}
+.qs-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.qs-btns .btn{justify-content:center;padding:8px 6px;font-size:12.5px}
+.qs-nav{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.qs-nav a{font-size:11.5px;color:var(--sub);background:var(--wh);border:1px solid var(--bd);border-radius:14px;padding:3px 10px;cursor:pointer}
+.qs-nav a:hover{color:var(--ink);border-color:var(--ink)}
+@media (max-width:760px){ .qf-info1,.qf-info2{grid-template-columns:1fr 1fr} }
+
+/* 2026-12-02：.main 原本 overflow-y:auto 會變成「不會捲的捲動容器」，讓裡面的 sticky（上方按鈕列、填單頁右側小結）失效；
+   改成不建立捲動容器（橫向用 clip 防超寬內容撐出橫捲軸） */
+.main{overflow:visible;overflow-x:clip}
