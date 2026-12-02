@@ -288,6 +288,14 @@ function fxConv_(excl, grandTotal, taxAmount) {
   return { excl: true, factor: (gt - tax) / gt, net: Math.round(gt - tax), gt: Math.round(gt), tax: Math.round(tax) };
 }
 function fxConvAmt_(v, conv) { v = fxNum_(v); return v === '' ? '' : Math.round(v * conv.factor); }
+// 2026-12-01 Molly（日富一日「已結清，報價單以未稅形式呈現」）：未稅顯示的單，訂單追蹤「訂單總額」記成未稅金額
+//   （＝報價單總計－稅額，實收未稅；72 LANE 同例）→ 這張的訂金／尾款也是未稅金額，跟廠務比、推給廠務都照原數字，不再乘係數
+function fxOsConv_(os, conv) {
+  if (!conv || !conv.excl || conv.factor === 1 || !os) return conv;
+  var g = fxNum_(os.grand_total);
+  if (g === '' || Math.abs(Math.round(g) - conv.net) > 1) return conv;
+  return { excl: true, factor: 1, net: conv.net, gt: conv.gt, tax: conv.tax, osNet: true };
+}
 // 一次讀整張品項表，回 { quote_no: 運費 }；另附 __excl:{quote_no:true}（未稅顯示的單）
 function fxShippingMap_() {
   var m = { __excl: {} }, sum = {};
@@ -338,8 +346,9 @@ function fxBuildOrderPayload_(quote, os, map) {
   var conv = fxConv_(fxExclOfItems_(quote.items), quote.grandTotal, quote.taxAmount);
   var gt = conv.excl ? conv.net : (Number(quote.grandTotal) || 0);           // 未稅顯示的單＝送未稅總計（Molly 2026-09-10 選 A）
   var ship = fxConvAmt_(fxShippingOfItems_(quote.items), conv) || 0;        // 廠務「總金額」不含運費、運費另有「運費金額」欄
-  var dep = os ? fxConvAmt_(os.deposit_amt, conv) : '';
-  var fin = os ? fxConvAmt_(os.final_amt, conv) : '';
+  var oc = fxOsConv_(os, conv);                                              // 2026-12-01：訂單總額記成未稅的單，訂金／尾款不再換算
+  var dep = os ? fxConvAmt_(os.deposit_amt, oc) : '';
+  var fin = os ? fxConvAmt_(os.final_amt, oc) : '';
   if (conv.excl && dep !== '' && fin !== '' && (dep + fin) !== gt && Math.round((fxNum_(os.deposit_amt) + fxNum_(os.final_amt))) === conv.gt) fin = gt - dep;   // 換算後進位差，讓訂金＋尾款＝總計
   var balance = (fin !== '') ? fin : (dep !== '' ? Math.max(0, gt - dep) : gt);
   var taxNote = conv.excl ? '｜報價單未稅顯示：未稅 ' + conv.net + '（含稅 ' + conv.gt + '，稅 ' + conv.tax + '）' : '';
@@ -561,9 +570,10 @@ function fxFinCompare_(os, o, quoteShip, conv) {
     out.push(label + '：報價 ' + a + ' ≠ 廠務 ' + b);
   }
   if (!os) return out;
+  var oc = fxOsConv_(os, conv);   // 2026-12-01：訂單總額記成未稅（實收未稅）的單，訂單追蹤的金額本來就是未稅，不再換算
   // 總額拆成「貨款」與「運費」各比各的：報價單總計含運費、廠務「總金額」不含（運費另一欄）
   var fxGoods = (Number(o.total) || 0) > 0 ? Number(o.total) : '';   // 廠務 total 預設 0＝未填
-  var qsGoods = (fxNum_(os.grand_total) === '') ? '' : (fxConvAmt_(os.grand_total, conv) - ship);
+  var qsGoods = (fxNum_(os.grand_total) === '') ? '' : (fxConvAmt_(os.grand_total, oc) - ship);
   if (fxGoods !== '' && qsGoods !== '' && Math.abs(Math.round(fxGoods) - Math.round(qsGoods)) > (conv.excl ? 1 : 0)) out.push('貨款（不含運費）' + tag + '：報價 ' + qsGoods + ' ≠ 廠務 ' + fxGoods);
   if (coPays) {
     // 廠務標「南坡萬付運費」：這筆是成本（記在 factory_fin_json.shipCost 給月報表用）。報價單若還向客戶收運費就是兩邊講法不同，提示一下
@@ -571,9 +581,9 @@ function fxFinCompare_(os, o, quoteShip, conv) {
   } else if (fxGoods !== '' && fxShipFee !== '' && Math.round(fxShipFee) !== ship) {
     out.push('運費' + tag + '：報價 ' + ship + ' ≠ 廠務 ' + fxShipFee + (ship === 0 && !payer ? '（若是南坡萬自付，請在廠務把「運費支付方」改成「' + FX_PAYER_CO + '」就不會再提示）' : ''));
   }
-  cmp('訂金' + tag, fxConvAmt_(os.deposit_amt, conv), o.depositAmount);
+  cmp('訂金' + tag, fxConvAmt_(os.deposit_amt, oc), o.depositAmount);
   var fxFinal = (o.finalAdjusted && o.finalAdjustedAmount !== '') ? o.finalAdjustedAmount : o.finalAmount;
-  cmp('尾款' + tag, fxConvAmt_(os.final_amt, conv), fxFinal);
+  cmp('尾款' + tag, fxConvAmt_(os.final_amt, oc), fxFinal);
   return out;
 }
 function fxShipTag_(orderNo, seq) { return '[FX:' + orderNo + ':' + seq + ']'; }
@@ -1075,6 +1085,9 @@ function fxQuoteFinMap_() {
 function fxOrderStatusDiff_(os, q) {
   var fields = {}, changed = [];
   if (!q) return { fields: fields, changed: changed };
+  // 2026-12-01 Molly（日富一日）：訂單總額刻意記成未稅（＝報價單總計－稅額，實收未稅；72 LANE 同例）→ 存報價單時不蓋回含稅，
+  //   訂金／尾款也不照付款條件（含稅）重算。報價單金額真的改了（未稅總計對不上）才照一般規則走。
+  if (q.tax > 0 && String(os.grand_total == null ? '' : os.grand_total).trim() !== '' && Math.round(Number(os.grand_total) || 0) === q.gt - q.tax) return { fields: fields, changed: changed };
   var gtChanged = q.gt > 0 && Math.round(Number(os.grand_total) || 0) !== q.gt;
   if (gtChanged) { fields.grand_total = q.gt; changed.push('總額 ' + (os.grand_total === '' ? '—' : os.grand_total) + '→' + q.gt); }
   // 複檢 0923：已經收到的錢不改——訂金收款日有填＝訂金金額凍結、差額放尾款；尾款收款日也有填＝兩腿都不動（只更新總額）
