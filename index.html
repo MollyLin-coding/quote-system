@@ -755,6 +755,7 @@
         <button class="rec-act-btn" onclick="loadOrders(true)"><i class="ti ti-refresh"></i> 重新整理</button>
         <button class="rec-act-btn" id="fx-sync-btn" onclick="fxSyncNow(this)" title="把廠務系統的製作狀態、Lot、出貨紀錄抓回來；同仁在廠務新建的有金流訂單會列在上方提醒，由妳連到既有報價單或建一張">🏭 同步廠務</button>
         <button class="rec-act-btn" onclick="fxOpenMap()" title="客戶／酒款名稱在兩邊系統不一樣時的對照">🏭 廠務對照</button>
+        <button class="rec-act-btn" onclick="openMultiShip()" title="同一位客戶這趟的貨來自好幾張報價單時，印成一張出貨驗收單（帳照樣分回每張單）">📦 合併出貨單</button>
       </div>
       <!-- 2026-12-01：廠務有單、報價系統還沒對到（同步不再自動開草稿報價單，改成這裡提醒；13_factory.js fxRenderUnlinked） -->
       <div id="fx-unlinked-bar"></div>
@@ -784,6 +785,7 @@
                 <select class="fi" id="st-customer" onchange="stRender()"><option value="">全部客戶</option></select></div>
               <button class="btn btn-gold" onclick="stOpenForm('in')"><i class="ti ti-plus"></i>登記入倉</button>
               <button class="btn btn-dk" onclick="stOpenForm('out')" title="單款提領用這個；多款一起提請直接在下方庫存表填「本次提領」數量"><i class="ti ti-minus"></i>登記提領</button>
+              <button class="btn btn-dk" onclick="openMultiShip((document.getElementById('st-customer')||{}).value||'')" title="多張報價單一起出貨／提領，印成一張出貨驗收單"><i class="ti ti-truck"></i>合併出貨單</button>
               <button class="btn btn-dk" onclick="loadStorage(true)"><i class="ti ti-refresh"></i>重新整理</button>
             </div>
             <div id="st-form" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--bd);border-radius:8px">
@@ -845,6 +847,7 @@
         <div id="vm-filters" style="display:flex;flex-wrap:wrap;gap:8px"></div>
         <div style="display:flex;gap:8px">
           <button class="rec-act-btn" onclick="loadVerifyMgmt(true)"><i class="ti ti-refresh"></i> 重新整理</button>
+          <button class="rec-act-btn" onclick="openMultiShip()">📦 合併出貨單</button>
           <button class="btn btn-gold" onclick="openVmManual()"><i class="ti ti-plus"></i>登記客訴／回報</button>
           <!-- 2026-09-01 複檢 #20：這一頁沒有「開新驗收單」的入口，只能繞去別頁找。先給明確指路。 -->
           <span style="font-size:11.5px;color:var(--hint);align-self:center">要開新的驗收單：到「今日待辦」的🚚出貨那一列按「驗收單」，或到「訂單追蹤」點該筆的驗收單鈕。</span>
@@ -1442,6 +1445,7 @@
 <script src="js/13_factory.js?v=20261201a"></script>
 <script src="js/14_contract.js?v=20261021d"></script>
 <script src="js/15_pricesheet.js?v=20261124c"></script>
+<script src="js/16_multi_ship.js?v=20261202b"></script>
 <script src="js/99_boot.js?v=20261021d"></script>
 </body>
 </html>
