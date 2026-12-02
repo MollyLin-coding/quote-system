@@ -144,7 +144,7 @@ const PS_CSS=`@page{size:A4 portrait;margin:0}*{box-sizing:border-box;margin:0;p
 :root{--green:#1f4628;--green-dk:#16331a;--brown:#6b3d1c;--gold:#8a6d2f;--gray:#555;--cream:#f7f4eb;--beige:#f0ead8;--green-mid:#2f6b3f}
 html,body{background:#fff}
 body{font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;color:#333;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.page{width:210mm;min-height:297mm;background:#fff;margin:0 auto;padding:10mm 9mm;position:relative}
+.page{width:210mm;height:297mm;overflow:hidden;background:#fff;margin:0 auto;padding:9mm 9mm 8mm;position:relative}
 .top-eyebrow{font-size:7.5pt;letter-spacing:2px;color:var(--gold);font-weight:600}
 .header{display:flex;justify-content:space-between;align-items:flex-start;margin-top:2mm}
 .brand{display:flex;align-items:center;gap:6px}.brand img.calli{height:13mm}.brand img.fig{height:12mm}
@@ -169,7 +169,7 @@ table.ptab td{text-align:center;padding:6px 4px}
 .pcol{flex:1;border:1px solid #e6dfce;border-radius:5px;overflow:hidden}
 .pcol .ph{font-size:8.5pt;font-weight:700;color:#fff;background:var(--green);padding:2.2mm 3.5mm}.pcol.pm .ph{background:var(--brown)}
 .pcol table{width:100%;border-collapse:collapse}
-.pcol td{font-size:8pt;padding:2.6mm 3.5mm;border-top:1px solid #f0ece0;background:#fdfcf9}
+.pcol td{font-size:8pt;padding:2mm 3.5mm;border-top:1px solid #f0ece0;background:#fdfcf9}
 .pcol td.nm{font-weight:700;color:#222;white-space:nowrap}.pcol td.fl{color:#888;font-size:7.2pt;text-align:right;white-space:nowrap}
 .panels{display:flex;gap:6mm;margin-top:3mm}
 .panel{flex:1;border-radius:5px;overflow:hidden;border:1px solid #e6dfce}
@@ -225,7 +225,7 @@ function psSheetHtml(m, base){
 <div class="note"><b>備　註</b>　以上報價均為含稅價（已含菸酒稅・營業稅）。報價有效期 <b>90 日</b>，逾期請重新洽詢。客製酒標（ODM）方案另洽。<br>初次合作提供免費試飲樣品組，無採購承諾。</div>
 <div class="footer"><div>凱文南坡萬實業社｜${psEsc(m.email)}｜kevinnumber1-cocktail.com.tw</div><div><span class="dept">品牌開發部</span>　統一編號 92719710</div></div>
 <div class="warn">禁止酒駕　・　飲酒過量，有害健康<br>未滿十八歲禁止飲酒</div>
-</div></body></html>`;
+</div><script>(function(){var p=document.querySelector('.page');if(!p)return;function fit(){p.style.zoom='';var h=p.scrollHeight,H=p.clientHeight;if(h>H+1)p.style.zoom=(H/h).toFixed(3);}fit();if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fit);})();<\/script></body></html>`;
 }
 
 /* 2026-12-01：通路報價單頁加「客製酒標方案說明」兩份（婚禮・紀念時刻／企業訂製），所有帳號可看、可下載。
