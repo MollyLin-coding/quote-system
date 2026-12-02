@@ -509,7 +509,7 @@ async function loadMyCustomQuotes(){
       }).join('')+'</tbody></table></div>';
   }catch(e){ box.innerHTML=`<div class="rec-empty">${e.message||'載入失敗'}</div>`; }
 }
-async function loadCustomQuoteByNo(no, asCopy){
+async function loadCustomQuoteByNo(no, asCopy, opts){
   let q=(window._CQ_CACHE||[]).find(x=>x.quote_no===no);
   if(!q){
     const d=await readCall({ action:'listCustomQuotes', token:AUTH_TOKEN });
@@ -538,11 +538,20 @@ async function loadCustomQuoteByNo(no, asCopy){
   parseJsonSafe(q.items_json,[]).forEach(it=> addCustomRow(it));
   if(customItems.length===0) addCustomRow();
   syncCustomPills(); calcCustom();
+  if(opts && opts.noNav) return true;   // 2026-12-02：預覽只載入表單、不切到自訂報價單頁
   gotoPage('custom');
   toast(asCopy?('已複製 '+no+' 為新自訂單'):('已載入 '+no),'ok');
+  return true;
 }
 function loadCustomFromOrders(no){ loadCustomQuoteByNo(no,false); }
 /* 報價紀錄頁列出的自訂單：開啟＝載入到自訂報價單頁；預覽＝載入後直接開預覽視窗 */
 async function recOpenCustom(no){ await loadCustomQuoteByNo(no,false); }
-async function recPreviewCustom(no, backPage){ await loadCustomQuoteByNo(no,false); openCustomPreview(); if(typeof pvSetBackPage==='function') pvSetBackPage(backPage||null); }
+async function recPreviewCustom(no, backPage){
+  /* 2026-12-02 Molly：預覽不進編輯頁——留在原頁、關掉預覽清掉自訂單表單；要改按預覽視窗的「編輯這張」 */
+  const from=backPage || (currentPage!=='custom' ? currentPage : null);
+  const ok=await loadCustomQuoteByNo(no,false,{noNav:!!from}); if(!ok) return;
+  openCustomPreview();
+  if(typeof pvSetBackPage==='function') pvSetBackPage(from);
+  if(typeof pvSetPreviewOnly==='function') pvSetPreviewOnly(from ? 'custom' : null);
+}
 
