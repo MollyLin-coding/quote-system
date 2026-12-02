@@ -228,10 +228,32 @@ function psSheetHtml(m, base){
 </div></body></html>`;
 }
 
+/* 2026-12-01：通路報價單頁加「客製酒標方案說明」兩份（婚禮・紀念時刻／企業訂製），所有帳號可看、可下載。
+   這兩份是固定排版的文宣，不讀主檔：預覽放 assets/plans/*.html，下載直接給排好版的 PDF（不走列印視窗）。
+   折數或文案改了，要重產 html 與 pdf 兩個檔並把 PS_DOC_VER 加一版。 */
+const PS_DOC_VER='20261202c';
+const PS_DOCS={
+  wedding:  {name:'客製酒標方案說明｜婚禮・紀念時刻', html:'assets/plans/plan_wedding.html',   pdf:'assets/plans/plan_wedding.pdf',   file:'凱文南坡萬實業社 · 客製酒標方案說明（婚禮・紀念時刻）.pdf'},
+  corporate:{name:'客製酒標方案說明｜企業訂製',       html:'assets/plans/plan_corporate.html', pdf:'assets/plans/plan_corporate.pdf', file:'凱文南坡萬實業社 · 客製酒標方案說明（企業訂製）.pdf'}
+};
+function psDocKey(){ const s=document.getElementById('ps-doc'); const v=s?s.value:'channel'; return PS_DOCS[v]?v:'channel'; }
+function psShowDocUi(key){
+  const cw=document.getElementById('ps-consign-wrap'); if(cw) cw.style.display=(key==='channel')?'flex':'none';
+  const h=document.getElementById('ps-hint');
+  if(h) h.textContent=(key==='channel')?'下載 PDF：會開啟列印視窗，目的地選「另存為 PDF」。':'下載 PDF：直接下載排好版的 PDF 檔。';
+}
 /* ---- 頁面 ---- */
 let PS_MODEL=null;
 async function loadPriceSheet(force){
   const st=document.getElementById('ps-status');
+  const key=psDocKey(); psShowDocUi(key);
+  if(key!=='channel'){
+    const d=PS_DOCS[key], fr=document.getElementById('ps-frame');
+    if(fr){ fr.removeAttribute('srcdoc'); fr.src=d.html+'?v='+PS_DOC_VER; }
+    psFit();
+    if(st) st.textContent=d.name+'：固定排版文宣，價格與條件以文件內容為準（2026-12-01 版）。';
+    return;
+  }
   if(st) st.textContent='讀取公版酒價格中…';
   try{
     await loadOwnbrandData(!!force);
@@ -255,6 +277,13 @@ function psFit(){
   fr.style.transform=`scale(${s})`; wrap.style.height=(H*s)+'px';
 }
 function psDownload(){
+  const key=psDocKey();
+  if(key!=='channel'){
+    const d=PS_DOCS[key], a=document.createElement('a');
+    a.href=d.pdf+'?v='+PS_DOC_VER; a.download=d.file; a.rel='noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    return;
+  }
   const fr=document.getElementById('ps-frame');
   if(!PS_MODEL||!fr||!fr.contentWindow){ toast('報價單還沒載入完成','err'); return; }
   /* 另存 PDF 的預設檔名取自頁面標題：列印期間把系統頁標題也換成報價單檔名，印完還原 */
