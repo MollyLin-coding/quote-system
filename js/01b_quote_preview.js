@@ -329,9 +329,24 @@ function openPreview(){
    關掉預覽就自動回去，不會把人丟在報價單填寫頁。null＝照舊留在目前這頁。 */
 let PV_BACK_PAGE=null;
 function pvSetBackPage(p){ PV_BACK_PAGE=p||null; }
+/* 2026-12-02：從清單按「預覽」＝只看不編輯。PV_PREVIEW_ONLY 記這張是載進哪一頁的表單（'new'／'custom'），
+   關掉預覽時把那頁表單清掉，人留在原本的清單頁；預覽視窗多一顆「編輯這張」才進編輯頁。 */
+let PV_PREVIEW_ONLY=null;
+function pvSetPreviewOnly(kind){
+  PV_PREVIEW_ONLY=kind||null;
+  const b=document.getElementById('pv-btn-edit'); if(b) b.style.display=PV_PREVIEW_ONLY?'':'none';
+}
 function closePreview(){
   document.getElementById('pov').style.display='none';
+  const only=PV_PREVIEW_ONLY; pvSetPreviewOnly(null);
   if(PV_BACK_PAGE){ const p=PV_BACK_PAGE; PV_BACK_PAGE=null; if(typeof gotoPage==='function') gotoPage(p); }
+  if(only==='new' && typeof resetAll==='function') resetAll(true);
+  else if(only==='custom' && typeof resetCustom==='function') resetCustom(true);
+}
+function pvEditThis(){
+  const only=PV_PREVIEW_ONLY; pvSetPreviewOnly(null); PV_BACK_PAGE=null;
+  document.getElementById('pov').style.display='none';
+  if(typeof gotoPage==='function') gotoPage(only==='custom'?'custom':'new');
 }
 
 /* ===== 正式版 API 層 ===== */
