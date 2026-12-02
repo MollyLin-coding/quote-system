@@ -1156,7 +1156,7 @@ function exportConsignMonthly(){
     <tbody>${rows}</tbody></table>
     <div style="text-align:right;margin-top:14px" class="tot">本期應收（含稅）：${money(CS_MONTHLY.total)}</div>
     <div class="muted" style="margin-top:26px;line-height:1.8">· 本月結單依「當月實際銷售數量 × 折後單價」計算，金額均為含稅價（已含菸酒稅・營業稅）。<br>
-    · 匯款資訊：陽信銀行中興分行 (108)　02142-00230-91　凱文南坡萬實業社黃彥愷</div>
+    · 匯款資訊：陽信銀行中興分行 (108)　02142-00230-91　凱文南坡萬實業社</div>
     <script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`;
   const w=window.open('','_blank');
   if(!w){ toast('瀏覽器阻擋了新視窗，請允許彈出視窗','err'); return; }
