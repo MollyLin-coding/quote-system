@@ -930,6 +930,41 @@ function recTypeBadge(t){
   const x=map[t]||map.banquet;
   return `<span class="rec-badge ${x[0]}">${x[1]}</span>`;
 }
+/* 2026-12-02 Molly：報價紀錄整理——
+   ①上方「全部／正式訂單／純報價」切換（附張數），真的成立的訂單跟純報價分開看
+   ②依報價月份分段（月份列寫張數與合計）
+   ③正式訂單在類型下面標訂單進度（讀訂單追蹤；沒載過就背景載一次）
+   ④每列按鈕固定位置：開啟・預覽・驗收單（沒有驗收單的類型留空位，不會整排錯位），複製／刪除收進「⋯」 */
+let REC_KIND='';   // ''＝全部、'order'＝正式訂單、'qo'＝純報價
+function recIsQuoteOnly(q){ return !q._custom && (q.status==='純報價'||q.quoteOnly==='Y'); }
+function recSetKind(k){ REC_KIND=k||''; renderRecords(); }
+function recOrderStage(no){
+  if(typeof ORDERS_CACHE==='undefined' || !Array.isArray(ORDERS_CACHE)) return null;
+  const o=ORDERS_CACHE.find(x=>String(x.no)===String(no)); if(!o) return null;
+  const s=(typeof effOrdStatus==='function')?effOrdStatus(o.st):'quoted';
+  return { key:s, label:(typeof stageLabel==='function')?stageLabel(s):s };
+}
+let REC_ORD_LOADING=false;
+function recEnsureOrders(){
+  if(REC_ORD_LOADING || (typeof ORDERS_CACHE!=='undefined' && Array.isArray(ORDERS_CACHE)) || typeof loadOrders!=='function') return;
+  REC_ORD_LOADING=true;
+  Promise.resolve(loadOrders(false)).then(()=>{ if(currentPage==='records') renderRecords(); }).catch(()=>{}).finally(()=>{ REC_ORD_LOADING=false; });
+}
+function recMoreMenu(ev, no, cli, isCustom){
+  ev.stopPropagation();
+  let m=document.getElementById('rec-more-menu');
+  if(!m){ m=document.createElement('div'); m.id='rec-more-menu'; m.className='rec-more-menu'; document.body.appendChild(m);
+    document.addEventListener('click', ()=>{ m.style.display='none'; });
+    window.addEventListener('scroll', ()=>{ m.style.display='none'; }, true); }
+  const n=escAttr(no), c=escAttr(cli||'');
+  m.innerHTML=(isCustom?'':`<button onclick="recCopyQuote('${n}')"><i class="ti ti-copy"></i>複製成新單</button>`)+
+    `<button class="del" data-no="${n}" data-cli="${c}" onclick="${isCustom?'deleteCustomRecord':'deleteRecord'}(this.dataset.no,this.dataset.cli)"><i class="ti ti-trash"></i>刪除</button>`;
+  const r=ev.currentTarget.getBoundingClientRect();
+  m.style.display='block';
+  const w=m.offsetWidth||140;
+  m.style.left=Math.max(8, Math.min(window.innerWidth-w-8, r.right-w))+'px';
+  m.style.top=(r.bottom+4)+'px';
+}
 function renderRecords(){
   const body=document.getElementById('rec-body');
   if(!body || REC_QUOTES==null) return;
@@ -945,13 +980,34 @@ function renderRecords(){
     merged.forEach(q=>{ q._lot=recLotOf(q.quoteNo, q.tagLot); });
     // 搜尋：客戶／單號／Lot 都比對（打「15」就找得到 Lot 15）
     if(kw){ const k=kw.toLowerCase(); merged=merged.filter(q=> String(q.clientName||'').toLowerCase().includes(k) || String(q.quoteNo||'').toLowerCase().includes(k) || String(q._lot||'').toLowerCase().includes(k)); }
+    // 正式訂單／純報價切換：張數依目前搜尋與類型條件算
+    const nQo=merged.filter(recIsQuoteOnly).length, nAll=merged.length, nOrd=nAll-nQo;
+    const seg=document.getElementById('rec-kind');
+    if(seg){
+      const b=(k,t,n)=>`<button class="rec-seg-btn${REC_KIND===k?' on':''}" onclick="recSetKind('${k}')">${t}<span class="rec-seg-n">${n}</span></button>`;
+      seg.innerHTML=b('','全部',nAll)+b('order','正式訂單',nOrd)+b('qo','純報價',nQo);
+    }
+    if(REC_KIND==='order') merged=merged.filter(q=>!recIsQuoteOnly(q));
+    else if(REC_KIND==='qo') merged=merged.filter(recIsQuoteOnly);
     // 單號皆為 YYYYMMDD-NN 格式，直接以單號新→舊排序（自訂單與標準單自然交錯）
     merged.sort((a,b)=>String(b.quoteNo||'').localeCompare(String(a.quoteNo||'')));
     if(merged.length===0){ body.innerHTML='<tr><td colspan="5" class="rec-empty">'+((REC_QUOTES.length||customs.length)?'沒有符合條件的報價單':'尚無報價單記錄')+'</td></tr>'; return; }
+    if(REC_KIND!=='qo') recEnsureOrders();
+    // 依報價月份分段（報價日沒填就用單號前 6 碼）
+    const ymOf=q=>{ const d=String(q.quoteDate||''); const m=d.match(/^(\d{4})-(\d{2})/); if(m) return m[1]+'-'+m[2]; const n=String(q.quoteNo||'').match(/^(\d{4})(\d{2})/); return n?(n[1]+'-'+n[2]):''; };
+    const grp={}; merged.forEach(q=>{ const k=ymOf(q); (grp[k]=grp[k]||{n:0,sum:0}); grp[k].n++; grp[k].sum+=Number(q.grandTotal)||0; });
+    let lastYm=null;
     body.innerHTML=merged.map(q=>{
       const no=escAttr(q.quoteNo);
+      const ym=ymOf(q);
+      let head='';
+      if(ym!==lastYm){ lastYm=ym; const g=grp[ym]||{n:0,sum:0};
+        head=`<tr class="rec-month"><td colspan="5"><span class="rec-month-t">${ym?ym.replace('-',' 年 ').replace(/ 年 0?(\d+)$/,' 年 $1 月'):'未填日期'}</span><span class="rec-month-s">${g.n} 張・合計 ${money(g.sum)}</span></td></tr>`; }
+      const qo=recIsQuoteOnly(q);
       // 2026-08-28 純報價單標記（後端 v67 起清單才帶 quoteOnly，舊後端拿不到就不顯示）
-      const qoBadge=(q.status==='純報價'||q.quoteOnly==='Y')?' <span class="rec-badge qo">純報價</span>':'';
+      const qoBadge=qo?' <span class="rec-badge qo">純報價</span>':'';
+      const stg=qo?null:recOrderStage(q.quoteNo);
+      const stgBadge=stg?`<span class="rec-stage st-${escAttr(stg.key)}">${escHtml(stg.label)}</span>`:'';
       // 2026-09-03：客戶名稱空白的舊單標紅，讓人一眼看得到要回頭補哪幾張
       const cliCell=String(q.clientName||'').trim()
         ? escHtml(q.clientName)
@@ -961,40 +1017,26 @@ function renderRecords(){
       const sub=`<span class="rec-sub">${escHtml(q.quoteNo||'—')}${(!q._custom && q.createdBy)?`<span class="rec-dot">·</span>${escHtml(q.createdBy)}`:''}</span>`;
       const main=`<div class="rec-main">${lotTag}<span class="rec-cli">${cliCell}</span></div>${sub}`;
       const total=money(q.grandTotal||0);
+      const cliArg=escAttr((q.clientName||'').replace(/'/g,''));
       if(q._custom){
-        // 自訂單：開啟／預覽走自訂報價單頁；2026-09-02 起後端有 deleteCustomQuote，補上刪除鈕（老闆專用）
-        return `<tr class="clickable" onclick="recOpenCustom('${no}')">
+        return head+`<tr class="clickable${qo?' is-qo':''}" onclick="recOpenCustom('${no}')">
           <td class="mc-main rec-id">${main}</td>
-          <td data-l="類型">${recTypeBadge('custom')}</td>
+          <td data-l="類型" class="rec-type">${recTypeBadge('custom')}${stgBadge}</td>
           <td data-l="報價日" class="rec-date">${escHtml(q.quoteDate||'—')}</td>
           <td data-l="總計" class="rec-total">${total}</td>
           <td class="rec-actions" data-l="操作" onclick="event.stopPropagation()">
-            <span class="rec-act-grp">
-              <button class="rec-act-btn primary" onclick="recOpenCustom('${no}')">開啟</button>
-              <button class="rec-act-btn" onclick="recPreviewCustom('${no}')">預覽</button>
-            </span>
-            <span class="rec-act-grp rec-act-sec">
-              <button class="rec-act-btn del" data-no="${no}" data-cli="${escAttr(q.clientName||'')}" onclick="deleteCustomRecord(this.dataset.no,this.dataset.cli)">刪除</button>
-            </span>
+            <button class="rec-act-btn primary" onclick="recOpenCustom('${no}')">開啟</button><button class="rec-act-btn" onclick="recPreviewCustom('${no}')">預覽</button><span class="rec-act-slot"></span><button class="rec-act-btn rec-more" title="更多" onclick="recMoreMenu(event,'${no}','${cliArg}',true)">⋯</button>
           </td>
         </tr>`;
       }
       const hasVf=['bottle','ownbrand','ownlabel','consign'].includes(q.quoteType);
-      return `<tr class="clickable" onclick="openRecord('${no}')">
+      return head+`<tr class="clickable${qo?' is-qo':''}" onclick="openRecord('${no}')">
         <td class="mc-main rec-id">${main}</td>
-        <td data-l="類型">${recTypeBadge(q.quoteType)}${qoBadge}</td>
+        <td data-l="類型" class="rec-type">${recTypeBadge(q.quoteType)}${qoBadge}${stgBadge}</td>
         <td data-l="報價日" class="rec-date">${escHtml(q.quoteDate||'—')}</td>
         <td data-l="總計" class="rec-total">${total}</td>
         <td class="rec-actions" data-l="操作" onclick="event.stopPropagation()">
-          <span class="rec-act-grp">
-            <button class="rec-act-btn primary" onclick="openRecord('${no}')">開啟</button>
-            <button class="rec-act-btn" onclick="previewRecordQuote('${no}')">預覽</button>
-            ${hasVf?`<button class="rec-act-btn" onclick="openVerifyForm('${no}')">驗收單</button>`:''}
-          </span>
-          <span class="rec-act-grp rec-act-sec">
-            <button class="rec-act-btn" onclick="recCopyQuote('${no}')" title="用這張單的內容開一張新單">複製</button>
-            <button class="rec-act-btn del" onclick="deleteRecord('${no}','${escAttr((q.clientName||'').replace(/'/g,''))}')">刪除</button>
-          </span>
+          <button class="rec-act-btn primary" onclick="openRecord('${no}')">開啟</button><button class="rec-act-btn" onclick="previewRecordQuote('${no}')">預覽</button>${hasVf?`<button class="rec-act-btn" onclick="openVerifyForm('${no}')">驗收單</button>`:'<span class="rec-act-slot"></span>'}<button class="rec-act-btn rec-more" title="更多" onclick="recMoreMenu(event,'${no}','${cliArg}',false)">⋯</button>
         </td>
       </tr>`;
     }).join('') + (listMaybeMore(REC_QUOTES.length) ? moreRowHtml(5) : '');
@@ -1067,10 +1109,14 @@ async function previewRecordQuote(quoteNo, backPage){
     const data=await readCall({ action:'getQuoteById', token:AUTH_TOKEN, quoteNo });
     if(!data.ok){ toast(data.error||'讀取失敗','err'); return; }
     loadQuoteIntoForm(data.quote);
-    gotoPage('new');
+    /* 2026-12-02 Molly：「預覽報價單跳出後不自動進入編輯頁面」——
+       從清單（報價紀錄／訂單追蹤／客戶管理）按預覽：畫面留在原本那頁，只開預覽視窗；
+       關掉預覽回到原頁並把剛載入的單清掉（不會留在填單頁變成編輯狀態）。要改這張再按預覽視窗的「編輯這張」。 */
+    const from=backPage || (currentPage!=='new' ? currentPage : null);
+    if(!from) gotoPage('new');
     openPreview();
-    // 帶了 backPage（例如從訂單追蹤點進來）就記起來，關掉預覽自動回去；沒帶＝清掉舊的記號
-    if(typeof pvSetBackPage==='function') pvSetBackPage(backPage||null);
+    if(typeof pvSetBackPage==='function') pvSetBackPage(from);
+    if(typeof pvSetPreviewOnly==='function') pvSetPreviewOnly(from ? 'new' : null);
   } catch(e){ toast(e.message||'讀取失敗','err'); }
 }
 
