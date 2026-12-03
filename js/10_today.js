@@ -122,7 +122,7 @@ async function tdBuildFallback(){
       if(dd != null && dd <= 0) out.ship_due.push({ quote_no:o.no, client:cli(o), plan_ship_date:vmLocalYmd(st.ship_date_est), overdue_days:-dd, urgent:true });
     }
     // B. 該催的尾款（已出貨/已開發票、尾款日空白）。**全部都列**，7 天內到期／逾期／沒填預計日＝急
-    if((s==='shipped' || s==='invoiced') && !st.final_date){
+    if((s==='shipped' || s==='invoiced') && !st.final_date && !(typeof ordNoFinalDue==='function' && ordNoFinalDue(st))){   // 2026-12-03：預付全額（尾款記 0）不催
       const planned = st.final_date_est ? vmLocalYmd(st.final_date_est) : '';
       const ahead = planned ? daysBetween(planned) : null;
       const urgent = (ahead == null) || (ahead <= TD_FINAL_AHEAD_DAYS);
