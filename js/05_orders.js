@@ -9,6 +9,12 @@ function stageIdx(s){ return {quoted:1,deposit:2,production:3,shipped:4,invoiced
    填了尾款收款日→至少已收尾款（客戶跳過訂金直接付全款也適用）。
    「已取消」一律尊重手動設定。全站列表／篩選／月報表都用這個，
    所以就算忘了改狀態，只要日期有填，單子就不會卡在「報價中」。 */
+/* 2026-12-03 Molly（拾山 20261102-01）：客戶預付全額＝訂金已收（有訂金收款日）且尾款明確記成 0 → 沒有尾款要收。
+   不改進度（還沒出貨的照樣列待出貨），只讓「該催的尾款／未收尾款」不再把這種單列進去、尾款關卡算過關。 */
+function ordNoFinalDue(st){
+  st=st||{}; const has=v=>String(v==null?'':v).trim()!=='';
+  return has(st.deposit_date) && has(st.final_amt) && Number(st.final_amt)===0;
+}
 function effOrdStatus(st){
   st=st||{}; const s=st.status||'quoted';
   if(s==='cancelled') return s;
@@ -30,7 +36,7 @@ function orderSteps(st){
     {key:'production', label:'排產', done: ge(['production','shipped','invoiced','paid','closed']) || !!st.ship_date_actual, date:''},
     {key:'ship',    label:'出貨', done: !!st.ship_date_actual || ge(['shipped','invoiced','paid','closed']),           date: st.ship_date_actual||''},
     {key:'invoice', label:'發票', done: !!st.invoice_date     || ge(['invoiced','paid','closed']),                     date: st.invoice_date||''},
-    {key:'final',   label:'尾款', done: !!st.final_date       || ge(['paid','closed']),                                date: st.final_date||''},
+    {key:'final',   label:'尾款', done: !!st.final_date       || ge(['paid','closed']) || ordNoFinalDue(st),          date: st.final_date||''},
     {key:'closed',  label:'結案', done: s==='closed'          || !!st.closed_at,                                       date: st.closed_at||''}
   ];
 }
@@ -1174,7 +1180,7 @@ function rptUnpaidList(){
   if(!ORDERS_CACHE) return [];
   return ORDERS_CACHE.filter(o=>{
     const s=effOrdStatus(o.st);
-    return (s==='shipped'||s==='invoiced') && !(o.st&&o.st.final_date);
+    return (s==='shipped'||s==='invoiced') && !(o.st&&o.st.final_date) && !ordNoFinalDue(o.st);
   });
 }
 function rptUnbilledList(){
