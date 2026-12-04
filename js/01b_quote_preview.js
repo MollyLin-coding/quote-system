@@ -60,14 +60,16 @@ function buildStdDocParts(){
     theadStr = `<thead><tr>${headCols}</tr></thead>`;
     let cols = '<col>';
     if(showLotDoc) cols += '<col style="width:64px">';
-    cols += (anyVol?'<col style="width:70px">':'') + '<col style="width:84px">';
+    const anyPDisc = botItems.some(id=>{ const r=document.getElementById(`r-${id}`); return r && botPDiscOf(r)>0; });   // 2026-12-04：有打折的列，單價欄放兩行（原價劃線＋折後價）要寬一點
+    cols += (anyVol?'<col style="width:70px">':'') + `<col style="width:${anyPDisc?100:84}px">`;
     if(colDed) cols += '<col style="width:70px">';
     if(colLogo) cols += '<col style="width:72px">';
     cols += `<col style="width:${mixedUnit?70:58}px"><col style="width:104px">`;
     colgroup = `<colgroup>${cols}</colgroup>`;
     botItems.forEach(id=>{
       const row=document.getElementById(`r-${id}`); if(!row) return;
-      const n=escHtml(gs(row,'name')),lot=escHtml(gs(row,'lot')),vol=gv(row,'vol'),p=gv(row,'price'),d=colDed?gv(row,'ded'):0,l=colLogo?gv(row,'logo'):0,q=gv(row,'qty');
+      // 2026-12-04 單價打折：小計用折後單價；單價格印原價劃線＋「9折 $450」（Molly 選「原價劃線＋折後價」）
+      const n=escHtml(gs(row,'name')),lot=escHtml(gs(row,'lot')),vol=gv(row,'vol'),p0=gv(row,'price'),pdN=botPDiscOf(row),p=botUnitPrice(row),d=colDed?gv(row,'ded'):0,l=colLogo?gv(row,'logo'):0,q=gv(row,'qty');
       const sub=(p+d+l)*q;
       if(!n&&!sub) return;
       const _gift = row.querySelector('[data-f="gift"]') && row.querySelector('[data-f="gift"]').checked;
@@ -77,8 +79,11 @@ function buildStdDocParts(){
       let cells = `<td style="padding:11px 12px;font-weight:600;color:#22241F">${n||'—'}${_mkTag}</td>`;
       if(showLotDoc) cells += `<td style="padding:11px 8px;text-align:center;color:#6B6B63">${lot}</td>`;
       if(anyVol) cells += `<td style="padding:11px 8px;text-align:center;color:#6B6B63">${vol?vol+'ml':''}</td>`;
+      const priceCell = (pdN>0 && p0)
+        ? `<span style="text-decoration:line-through;color:#9a968c">$${cvP(p0).toLocaleString()}</span><br><span style="color:#A6824A;font-weight:700;font-size:10.5px">${pdN}折</span> <span style="color:#22241F;font-weight:600">$${cvP(p).toLocaleString()}</span>`
+        : (p?'$'+cvP(p).toLocaleString():'—');
       cells += `
-        <td style="padding:11px 8px;text-align:right;color:#6B6B63">${p?'$'+cvP(p).toLocaleString():'—'}</td>`;
+        <td style="padding:11px 8px;text-align:right;color:#6B6B63;white-space:nowrap">${priceCell}</td>`;
       /* 2026-09-01 複檢：未稅顯示時前標費／LOGO 這兩欄原本印含稅原值，
          但單價與小計都已換算成未稅 → 客戶自己把「單價＋前標費＋LOGO」×瓶數 加不出小計。
          這兩欄本來就是每瓶加價，跟單價同性質，一律走 cvP()。 */
