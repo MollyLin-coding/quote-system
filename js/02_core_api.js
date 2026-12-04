@@ -412,7 +412,9 @@ function collectQuote(){
   if(qType==='bottle'||qType==='ownbrand'||qType==='ownlabel'||qType==='consign'){
     botItems.forEach(rid=>{
       const row=document.getElementById(`r-${rid}`); if(!row) return;
-      const name=gs(row,'name'); const sub=(gv(row,'price')+(colDed?gv(row,'ded'):0)+(colLogo?gv(row,'logo'):0))*gv(row,'qty');
+      // 2026-12-04 單價打折：計價（unitPrice／小計）用折後單價；原單價、折數另存 listPrice／discount（自有品牌那兩欄照舊存原價×折數）
+      const _pd=botPDiscOf(row), _up=botUnitPrice(row);
+      const name=gs(row,'name'); const sub=(_up+(colDed?gv(row,'ded'):0)+(colLogo?gv(row,'logo'):0))*gv(row,'qty');
       if(!name && !sub) return;
       const _marked=(row.querySelector('[data-f="mark"]')&&row.querySelector('[data-f="mark"]').checked)?'Y':'N';
       /* 2026-09-01 複檢：贈品欄收起來時 checkbox 不存在，原本會存成「要收錢」。改讀 calc() 同一份快取。 */
@@ -426,10 +428,11 @@ function collectQuote(){
          借用 bottle 列從來沒用到的 flavorList 欄存放（比照 taglabel／banquet_free 的借欄約定），
          不動資料庫結構；後端正式文件的瓶裝表也不會印這一欄（只有宴會列會印）。 */
       items.push({ itemType:'bottle', name, lot:_lot, volume:gv(row,'vol'),
-        unitPrice:gv(row,'price'), deduction:colDed?gv(row,'ded'):0, logoFee:colLogo?gv(row,'logo'):0,
+        unitPrice:_up, deduction:colDed?gv(row,'ded'):0, logoFee:colLogo?gv(row,'logo'):0,
         qty:gv(row,'qty'), unit:'瓶', subtotal:(_gift==='Y'?0:sub), flavorList:(row.dataset.pid||''),
         is_oem:(qType==='bottle'?_marked:'N'), is_label:(qType==='ownlabel'?'Y':'N'), noCharge:_gift,
-        listPrice:(colOwn&&_lpEl?(parseFloat(_lpEl.value)||''):''), discount:(colOwn&&_diEl?_diEl.value.trim():'') });
+        listPrice:(colOwn&&_lpEl?(parseFloat(_lpEl.value)||''):(_pd?gv(row,'price'):'')),
+        discount:(colOwn&&_diEl?_diEl.value.trim():(_pd?String(_pd):'')) });
     });
   } else {
     // banquet groups（2026-08-31 起：每一款各自一列，每列各自單價／數量；unit 依計價方式存「杯」或「ml」；
@@ -1213,6 +1216,18 @@ function loadQuoteIntoForm(q){
     colGift = realItems.some(isGiftItem);
     colMark = false;
     colOwn = (q.quoteType==='ownbrand'||q.quoteType==='ownlabel');
+    /* 2026-12-04 單價打折：用「單價打折」存的單（docopts 有 pdisc:1）才還原——那一列有「原單價＋折數」，
+       而且原單價×折數剛好等於存的單價 → 打開「單價打折」欄，單價欄放原單價、折數欄放折數。
+       廠務匯入的單也會填 listPrice／discount 但沒有記號；對不上的列也不套（重開不能讓金額變動），一律照存的單價載入。 */
+    const _pdDopIt = items.find(x=>x&&x.itemType==='docopts');
+    const _pdDop = (q.docOpts&&typeof q.docOpts==='object') ? q.docOpts : (_pdDopIt ? parseJsonSafe(_pdDopIt.flavorList,{}) : {});
+    const _pdOn = !!(_pdDop && _pdDop.pdisc && _pdDop.pdisc!=='0' && _pdDop.pdisc!=='N');
+    const isPDiscItem = it => {
+      if(!_pdOn || colOwn) return false;
+      const lp=parseFloat(it.listPrice), n=pdiscVal(it.discount);
+      return isFinite(lp) && lp>0 && n>0 && Math.abs(pdiscPrice(lp,n)-(parseFloat(it.unitPrice)||0))<0.005;
+    };
+    colPDisc = realItems.some(isPDiscItem);
     document.getElementById('ctg-lot').classList.toggle('on',colLot);
     document.getElementById('ctg-ded').classList.toggle('on',colDed);
     document.getElementById('ctg-logo').classList.toggle('on',colLogo);
@@ -1232,7 +1247,7 @@ function loadQuoteIntoForm(q){
          tierBaseQty 的用意：剛開起來時瓶數還沒被動過，這一列的單價就照原單顯示，
          不讓級距價在載入的瞬間把當初談好的價錢改掉；等使用者真的改了瓶數，
          applyAutoRules 才開始按級距換價（也才會出現 MOQ 提醒）。 */
-      else { addBotRow({name:it.name,lot:it.lot,vol:it.volume,price:it.unitPrice,ded:it.deduction,logo:it.logoFee,qty:it.qty,mark:((it.is_oem==='Y'||it.is_label==='Y')?1:0), gift:(isGiftItem(it)?1:0),
+      else { addBotRow({name:it.name,lot:it.lot,vol:it.volume,price:(isPDiscItem(it)?it.listPrice:it.unitPrice),pdisc:(isPDiscItem(it)?String(it.discount).trim():''),ded:it.deduction,logo:it.logoFee,qty:it.qty,mark:((it.is_oem==='Y'||it.is_label==='Y')?1:0), gift:(isGiftItem(it)?1:0),
         pid:(it.flavorList||''), tierBaseQty:((it.flavorList||'')?String(parseFloat(it.qty)||0):''),
         lp:((it.listPrice!=null&&it.listPrice!=='')?it.listPrice:it.unitPrice), disc:(it.discount!=null?it.discount:''), discManual:((it.discount!=null&&it.discount!=='')?1:0), listprice:(it.listPrice||it.unitPrice)}); }
     });
