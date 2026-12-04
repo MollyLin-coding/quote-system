@@ -114,20 +114,26 @@ const USERS_HEADERS = ['user_id', 'name', 'pin', 'role', 'active', 'created_at',
 // 對照 2026-08-07 跟 Molly 定案的權限表：一般使用者＝報價查詢/新增/修改報價單、
 // 出貨驗收全套、訂單追蹤唯讀、寄售管理唯讀；不能刪除任何紀錄、不能改客戶主檔／
 // 價目表、不能碰帳號與系統設定、看不到工作行事曆（未討論到，先預設不開放）。
+var CONTRACT_ACTIONS_ = ['contractPrefill', 'listContracts', 'generateContract', 'setContractTemplate', 'contractRecipeSources', 'contractRecipeFetch'];
+var CONTRACT_ALLOWED_UIDS_ = ['owner', 'Kevin'];   // 2026-09-17：合約模組白名單（users 分頁 user_id；Molly 的 PIN 帳號 uid 固定是 owner）
 var OWNER_ONLY_ACTIONS_ = [
   'setupItemHeaders',
   'deleteQuote',
   'updateOrderStatus', 'saveInvoicePhotos', 'addShipment', 'updateShipment', 'deleteShipment',
   'addInvoice', 'updateInvoice', 'deleteInvoice',
-  'listCalendarItems', 'saveCalendarItem', 'deleteCalendarItem', 'syncCalendarNow',
+  'listCalendarItems', 'saveCalendarItem', 'deleteCalendarItem', 'syncCalendarNow', 'calendarSelfCheck',
   'getChangeLog',
   'syncOwnbrandProducts', 'syncCustomerProducts', 'syncAllCustomerProducts',
   'saveConsignCustomer', 'saveConsignDiscount', 'deleteConsignDiscount',
   'addConsignMovement', 'addConsignMovements',
-  'deleteVerification', 'deleteVerifyForm',
+  'deleteVerification', 'deleteVerifyForm', 'deleteCustomQuote',
   'setupWeeklyBackup', 'runBackupNow', 'protectHeaders',
   'saveCustomer', 'deleteCustomer', 'seedCustomersFromQuotes',
-  'getUsers', 'saveUser'
+  'getUsers', 'saveUser',
+  'generateContract', 'setContractTemplate',   // 2026-09-15 合約產生（v6_contract.gs）
+  // 2026-09-23 複檢：廠務連結的寫入動作（推單／同步／對照表／設定／手動連結／重算訂單追蹤／寄售同步）只有老闆帳號能按
+  'factoryPushOrder', 'factorySync', 'saveFactoryMap', 'factorySetup', 'factorySetupTrigger', 'factoryLinkExisting', 'resyncOrderStatusFromQuotes', 'factoryConsignSync',
+  'factoryImportOne', 'replaceQuote' // 2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
 ];
 
 // ===================================================================
@@ -361,10 +367,18 @@ function handleSaveUser_(params) {
   return { ok: true, user_id: u.user_id, created: false };
 }
 
+// 2026-08-31：Molly 要求「這台電腦登入後除非登出，不必再打密碼」——把通行證效期從 8 小時
+// 拉長到 90 天，並在 validateToken_ 裡做滑動延長（只要還在用就一直往後推，不會因為單純
+// 時間到而被登出）。前端 REMEMBER_TTL_MS 要對齊這個值。
+const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+// 效期拉長後 Script Properties 會累積比較多還沒過期的 token（整個屬性儲存區有數量上限，
+// 塞爆會連 PIN_CODE／VERIFY_QR_SALT 一起出問題），所以再加一道保險上限。
+const TOKEN_MAX_KEEP = 200;
+
 function generateToken_(user) {
   const token = Utilities.getUuid();
   const props = PropertiesService.getScriptProperties();
-  const expiry = new Date().getTime() + 8 * 60 * 60 * 1000;
+  const expiry = new Date().getTime() + TOKEN_TTL_MS;
   try { sweepExpiredTokens_(props); } catch (e) {}
   const u = user || { uid: 'owner', name: 'Molly', role: 'owner' };
   props.setProperty('TOKEN_' + token, JSON.stringify({
@@ -387,6 +401,26 @@ function sweepExpiredTokens_(props) {
       if (!exp || nowMs > exp) props.deleteProperty(k);
     }
   });
+  /* 2026-08-31：掃完過期的之後再加一道數量上限——超過 TOKEN_MAX_KEEP 筆就從「最快到期」
+     的開始刪。有在用的裝置因為每次驗證都會滑動延長、到期時間最遠，實務上不會被刪到。
+     整段包 try/catch：這支是在登入路徑上被呼叫的，絕對不能因為清理失敗就讓人登不進來。 */
+  try {
+    var left = [];
+    var all2 = props.getProperties();
+    Object.keys(all2).forEach(function (k) {
+      if (k.indexOf('TOKEN_') !== 0) return;
+      var e2 = 0;
+      try {
+        var d2 = JSON.parse(all2[k]);
+        e2 = (d2 && typeof d2 === 'object') ? d2.exp : parseInt(all2[k], 10);
+      } catch (e) { e2 = parseInt(all2[k], 10); }
+      left.push({ k: k, exp: e2 || 0 });
+    });
+    if (left.length > TOKEN_MAX_KEEP) {
+      left.sort(function (a, b) { return a.exp - b.exp; });
+      left.slice(0, left.length - TOKEN_MAX_KEEP).forEach(function (x) { props.deleteProperty(x.k); });
+    }
+  } catch (e) {}
 }
 
 // 回傳 {uid,name,role} 或 null（舊格式 token／過期／查無皆回 null）
@@ -402,9 +436,28 @@ function validateToken_(token) {
     props.deleteProperty('TOKEN_' + token);
     return null;
   }
-  if (new Date().getTime() > data.exp) {
+  const nowMs = new Date().getTime();
+  if (nowMs > data.exp) {
     props.deleteProperty('TOKEN_' + token);
     return null;
+  }
+  /* 複檢 2026-08-13 #2-6：原本只看 token 的到期時間，不回查 users 分頁的 active。
+     把帳號停用（active=N）只擋得住「下一次登入」，已經發出去的通行證還能再用最多 8 小時，
+     完全沒有「立刻踢人」的手段。這裡加上回查：停用的帳號一律當作 token 失效並刪掉。 */
+  if (data.uid && String(data.uid) !== 'owner') {
+    try {
+      var _u = findUserByUid_(data.uid);
+      if (_u && String(_u.active || 'Y').toUpperCase() === 'N') {
+        props.deleteProperty('TOKEN_' + token);
+        return null;
+      }
+    } catch (e) { /* users 分頁讀不到就不擋，避免整套系統登不進去 */ }
+  }
+  // 2026-08-31：滑動延長——剩不到一半效期（TOKEN_TTL_MS/2）時就往後推 TOKEN_TTL_MS，
+  // 這樣「記住我」的裝置只要持續有在用，就不會單純因為時間到而被登出（真的擱置很久沒用才會過期）。
+  if (data.exp - nowMs < TOKEN_TTL_MS / 2) {
+    data.exp = nowMs + TOKEN_TTL_MS;
+    try { props.setProperty('TOKEN_' + token, JSON.stringify(data)); } catch (e) {}
   }
   return { uid: data.uid, name: data.name, role: data.role };
 }
@@ -510,6 +563,14 @@ function handleRequest_(e) {
         throw new Error('FORBIDDEN: 這個功能只有老闆帳號能操作');
       }
     }
+    // 2026-09-17 Molly 定案：合約模組（含附件二配方來源）只開放 Molly（PIN 老闆帳號 uid=owner）與 Kevin 兩個帳號，
+    // 不看 role——避免日後有人被設成 owner 就看得到全部客戶配方。前端 apiCall 看到 FORBIDDEN 只提示、不登出。
+    if (CONTRACT_ACTIONS_.indexOf(action) !== -1) {
+      requireAuth_(params);
+      if (!CURRENT_USER_ || CONTRACT_ALLOWED_UIDS_.indexOf(String(CURRENT_USER_.uid)) === -1) {
+        throw new Error('FORBIDDEN: 合約功能只開放 Molly 與 Kevin 帳號');
+      }
+    }
     switch (action) {
       case 'verifyHeaders':
         return jsonResponse_(verifyHeadersReport_());
@@ -521,13 +582,65 @@ function handleRequest_(e) {
         return jsonResponse_(handleLogin_(params));
       case 'getLoginUsers':
         return jsonResponse_(handleGetLoginUsers_());
+      // ===== v5 廠務／酒譜 APP 連結（v5_factory.gs，2026-09-09）=====
+      case 'factoryPing':
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryPing_());
+      case 'factoryPushOrder':
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryPushOrder_(params));
+      case 'factoryConsignSync':
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryConsignSync_(params));
+      case 'getFactoryConsignDealers':
+        requireAuth_(params);
+        return jsonResponse_(handleGetFactoryConsignDealers_());
+      case 'getFactoryConsignPending':   // 2026-11-26 寄售頁「廠務待出貨」：廠務還沒出貨的寄售鋪貨單（唯讀）
+        requireAuth_(params);
+        return jsonResponse_(handleGetFactoryConsignPending_(params));
+      case 'factorySync':
+        requireAuth_(params);
+        return jsonResponse_(handleFactorySync_(params));
+      case 'getFactoryLinks':
+        requireAuth_(params);
+        return jsonResponse_(handleGetFactoryLinks_(params));
+      case 'getFactoryMap':
+        requireAuth_(params);
+        return jsonResponse_(handleGetFactoryMap_());
+      case 'saveFactoryMap':
+        requireAuth_(params);
+        return jsonResponse_(handleSaveFactoryMap_(params));
+      case 'factorySetup':
+        requireAuth_(params);
+        return jsonResponse_(handleFactorySetup_(params));
+      case 'factorySetupTrigger':
+        requireAuth_(params);
+        return jsonResponse_(handleFactorySetupTrigger_());
+      case 'factoryUnlinkedOrders':
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryUnlinkedOrders_(params));
+      case 'factoryLinkExisting':
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryLinkExisting_(params));
+      case 'factoryImportOne': // 2026-12-01 廠務提醒清單「建立報價單」（v5_factory.gs）
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryImportOne_(params));
+      case 'replaceQuote': // 2026-12-01 取代舊單（v5_factory.gs）
+        requireAuth_(params);
+        return jsonResponse_(handleReplaceQuote_(params));
+      case 'resyncOrderStatusFromQuotes':
+        requireAuth_(params);
+        return jsonResponse_(handleResyncOrderStatusFromQuotes_(params));
       case 'createQuote': {
         requireAuth_(params);
         const rCreate = handleCreateQuote_(params);
         if (rCreate && rCreate.ok) {
           logChange_('createQuote', rCreate.quoteNo, params.quote || {});
-          try { upsertShipCalendar_(rCreate.quoteNo, (params.quote||{}).clientName, (params.quote||{}).expectedShipDate); } catch (e) {}
-          try { seedOrderShipDate_(rCreate.quoteNo, (params.quote||{}).expectedShipDate); } catch (e) {}
+          /* 2026-08-28 v68：純報價單（status='純報價'）只是報價、還不是訂單——不建出貨行事曆、不 seed 出貨日 */
+          if ((params.quote||{}).status !== '純報價') {
+            try { upsertShipCalendar_(rCreate.quoteNo, (params.quote||{}).clientName, (params.quote||{}).expectedShipDate); } catch (e) {}
+            try { seedOrderShipDate_(rCreate.quoteNo, (params.quote||{}).expectedShipDate); } catch (e) {}
+          }
         }
         return jsonResponse_(rCreate);
       }
@@ -539,11 +652,31 @@ function handleRequest_(e) {
         return jsonResponse_(handleGetQuoteById_(params));
       case 'updateQuote': {
         requireAuth_(params);
+        /* 複檢 2026-08-13 #2-3：change_log 原本只記「改成什麼」（新值），沒記「改之前是什麼」。
+           一般使用者不能刪單，但 updateQuote 對他們是開放的——把品項全刪、金額改成 0，
+           單子看起來還在、內容卻空了，而且完全救不回來。這裡先拍一張精簡的舊值快照。
+           （只留品名/容量/數量/單價/小計，不含圖片，避免 change_log 的儲存格爆掉） */
+        var _snapBefore = null;
+        try {
+          var _q0 = getQuoteWithItems_(params.quoteNo);
+          if (_q0) _snapBefore = {
+            clientName: _q0.clientName, grandTotal: _q0.grandTotal, quoteType: _q0.quoteType,
+            items: (_q0.items || []).map(function (it) {
+              return { n: it.name, v: it.volume, q: it.qty, p: it.unitPrice, s: it.subtotal };
+            })
+          };
+        } catch (e) { _snapBefore = null; }
         const rUpdate = handleUpdateQuote_(params);
         if (rUpdate && rUpdate.ok) {
+          try { logChange_('updateQuoteBefore', params.quoteNo, _snapBefore || {}); } catch (e) {}
           logChange_('updateQuote', params.quoteNo, params.quote || {});
-          try { if (params.quote && params.quote.expectedShipDate !== undefined) upsertShipCalendar_(params.quoteNo, params.quote.clientName, params.quote.expectedShipDate); } catch (e) {}
-          try { if (params.quote && params.quote.expectedShipDate) seedOrderShipDate_(params.quoteNo, params.quote.expectedShipDate); } catch (e) {}
+          /* 2026-08-28 v68：純報價單不同步行事曆/出貨日（取消勾選、存回草稿後恢復照舊） */
+          if ((params.quote||{}).status !== '純報價') {
+            try { if (params.quote && params.quote.expectedShipDate !== undefined) upsertShipCalendar_(params.quoteNo, params.quote.clientName, params.quote.expectedShipDate); } catch (e) {}
+            try { if (params.quote && params.quote.expectedShipDate) syncOrderShipDateOnQuoteEdit_(params.quoteNo, params.quote.expectedShipDate); } catch (e) {}
+            // 2026-09-09 Molly：報價單改了 → 訂單追蹤的總額／訂金／尾款跟著更新（v5_factory.gs）
+            try { syncOrderStatusFromQuote_(params.quoteNo); } catch (e) {}
+          }
         }
         return jsonResponse_(rUpdate);
       }
@@ -621,6 +754,14 @@ function handleRequest_(e) {
       case 'syncCalendarNow':
         requireAuth_(params);
         return jsonResponse_(handleSyncCalendarNow_(params));
+      // 2026-08-13 複檢建議 #1：自我檢查（唯讀，不會動任何資料）
+      case 'calendarSelfCheck':
+        requireAuth_(params);
+        return jsonResponse_(handleCalendarSelfCheck_(params));
+      // 2026-08-13 複檢 #2-1：驗收單 QR 的存取驗證碼（前端產驗收單時取用）
+      case 'getVerifyKey':
+        requireAuth_(params);
+        return jsonResponse_(handleGetVerifyKey_(params));
       // ===== v3.0 新增 action（實作在 v3_ownbrand.gs；寫入類的 change_log 在各 handler 內）=====
       case 'getOwnbrandProducts':
         requireAuth_(params);
@@ -628,6 +769,9 @@ function handleRequest_(e) {
       case 'getOwnbrandTiers':
         requireAuth_(params);
         return jsonResponse_(handleGetOwnbrandTiers_(params));
+      case 'nextExportVer':
+        requireAuth_(params);
+        return jsonResponse_(handleNextExportVer_(params));
       case 'syncOwnbrandProducts':
         requireAuth_(params);
         return jsonResponse_(handleSyncOwnbrandProducts_(params));
@@ -664,6 +808,20 @@ function handleRequest_(e) {
       case 'getConsignMonthly':
         requireAuth_(params);
         return jsonResponse_(handleGetConsignMonthly_(params));
+
+      // ===== v4 客戶寄倉（實作在 v4_storage.gs）=====
+      case 'getStorageData':
+        requireAuth_(params);
+        return jsonResponse_(handleGetStorageData_(params));
+      case 'addStorageMove':
+        requireAuth_(params);
+        return jsonResponse_(handleAddStorageMove_(params));
+      case 'deleteStorageMove':
+        requireAuth_(params);
+        return jsonResponse_(handleDeleteStorageMove_(params));
+      case 'addStorageMoves':
+        requireAuth_(params);
+        return jsonResponse_(handleAddStorageMoves_(params));
       case 'submitVerification':
         return jsonResponse_(handleSubmitVerification_(params));
       case 'getVerifications':
@@ -679,6 +837,9 @@ function handleRequest_(e) {
       case 'saveVerifyForm':
         requireAuth_(params);
         return jsonResponse_(handleSaveVerifyForm_(params));
+      case 'replaceVerifyForm': // 2026-12-01 驗收單取代：存新、刪舊一次做完（v5_factory.gs）
+        requireAuth_(params);
+        return jsonResponse_(handleReplaceVerifyForm_(params));
       case 'listVerifyForms':
         requireAuth_(params);
         return jsonResponse_(handleListVerifyForms_(params));
@@ -691,6 +852,9 @@ function handleRequest_(e) {
       case 'protectHeaders':
         requireAuth_(params);
         return jsonResponse_(handleProtectHeaders_(params));
+      case 'deleteCustomQuote':
+        requireAuth_(params);
+        return jsonResponse_(handleDeleteCustomQuote_(params));
       case 'deleteVerification':
         requireAuth_(params);
         return jsonResponse_(handleDeleteVerification_(params));
@@ -725,6 +889,25 @@ function handleRequest_(e) {
         if (rUser && rUser.ok) logChange_('saveUser', rUser.user_id, params.user || {});
         return jsonResponse_(rUser);
       }
+      // 2026-09-15 合約產生（v6_contract.gs）
+      case 'contractRecipeSources':   // 2026-09-16 附件二配方帶入（酒譜書／獨立 Run Card，v6_contract.gs）
+        requireAuth_(params);
+        return jsonResponse_(handleContractRecipeSources_(params));
+      case 'contractRecipeFetch':
+        requireAuth_(params);
+        return jsonResponse_(handleContractRecipeFetch_(params));
+      case 'contractPrefill':
+        requireAuth_(params);
+        return jsonResponse_(handleContractPrefill_(params));
+      case 'listContracts':
+        requireAuth_(params);
+        return jsonResponse_(handleListContracts_(params));
+      case 'generateContract':
+        requireAuth_(params);
+        return jsonResponse_(handleGenerateContract_(params));
+      case 'setContractTemplate':
+        requireAuth_(params);
+        return jsonResponse_(handleSetContractTemplate_(params));
       default:
         return jsonResponse_({ ok: false, error: 'Unknown action: ' + action });
     }
@@ -759,48 +942,80 @@ function jsonResponse_(obj) {
 var PIN_FAIL_LIMIT_ = 5;
 var PIN_LOCK_MIN_ = 15;
 
-function pinLockState_() {
+/* 複檢 2026-08-13 #2-2：失敗計數原本是「全公司共用一個」，任何知道網址的人打錯 5 次密碼，
+   Molly、阿軒、Vic 三個人 15 分鐘內都登不進去，而且可以無限延長（網址就印在每張驗收單上）。
+   改成依「登入頁選的使用者」分開計數，鎖住一個人不影響其他人。 */
+function pinFailKey_(who) {
+  var w = String(who == null ? '' : who).replace(/[^\w\u4e00-\u9fff]/g, '').slice(0, 24);
+  return 'PIN_FAIL_' + (w || 'ANON') + '_';
+}
+function findUserByUid_(uid) {
+  try {
+    var sh = getUsersSheet_();
+    var lastRow = sh.getLastRow();
+    if (lastRow < 2) return null;
+    var rows = sh.getRange(2, 1, lastRow - 1, USERS_HEADERS.length).getValues();
+    var iUid = USERS_HEADERS.indexOf('user_id');
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i][iUid]) === String(uid)) {
+        var o = {};
+        USERS_HEADERS.forEach(function (h, k) { o[h] = rows[i][k]; });
+        return o;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+function pinLockState_(who) {
   var props = PropertiesService.getScriptProperties();
-  var fails = parseInt(props.getProperty('PIN_FAIL_COUNT') || '0', 10) || 0;
-  var lastMs = parseInt(props.getProperty('PIN_FAIL_LAST') || '0', 10) || 0;
+  var K = pinFailKey_(who);
+  var fails = parseInt(props.getProperty(K + 'COUNT') || '0', 10) || 0;
+  var lastMs = parseInt(props.getProperty(K + 'LAST') || '0', 10) || 0;
   var lockMs = PIN_LOCK_MIN_ * 60 * 1000;
   var now = new Date().getTime();
   if (fails >= PIN_FAIL_LIMIT_ && (now - lastMs) < lockMs) {
     return { locked: true, retryMin: Math.max(1, Math.ceil((lockMs - (now - lastMs)) / 60000)) };
   }
-  if (fails >= PIN_FAIL_LIMIT_) { pinFailClear_(); }
+  if (fails >= PIN_FAIL_LIMIT_) { pinFailClear_(who); }
   return { locked: false, retryMin: 0 };
 }
 
-function pinFailRecord_() {
+function pinFailRecord_(who) {
   var props = PropertiesService.getScriptProperties();
-  var fails = (parseInt(props.getProperty('PIN_FAIL_COUNT') || '0', 10) || 0) + 1;
-  props.setProperty('PIN_FAIL_COUNT', String(fails));
-  props.setProperty('PIN_FAIL_LAST', String(new Date().getTime()));
+  var K = pinFailKey_(who);
+  var fails = (parseInt(props.getProperty(K + 'COUNT') || '0', 10) || 0) + 1;
+  props.setProperty(K + 'COUNT', String(fails));
+  props.setProperty(K + 'LAST', String(new Date().getTime()));
   return fails;
 }
 
-function pinFailClear_() {
+function pinFailClear_(who) {
   var props = PropertiesService.getScriptProperties();
-  props.deleteProperty('PIN_FAIL_COUNT');
+  var K = pinFailKey_(who);
+  props.deleteProperty(K + 'COUNT');
+  props.deleteProperty(K + 'LAST');
+  props.deleteProperty('PIN_FAIL_COUNT');   // 舊版全域計數，一併清掉
   props.deleteProperty('PIN_FAIL_LAST');
 }
 
 /** 被鎖住時，在編輯器選這支函式按「執行」即可立刻解鎖 */
 function resetPinLockNow() {
-  pinFailClear_();
+  var _p = PropertiesService.getScriptProperties();
+  var _all = _p.getProperties();
+  Object.keys(_all).forEach(function (k) { if (k.indexOf('PIN_FAIL_') === 0) _p.deleteProperty(k); });
+  pinFailClear_('');
   Logger.log('PIN 鎖定已解除，可以重新登入了');
 }
 
 function handleLogin_(params) {
-  var lock = pinLockState_();
+  var lock = pinLockState_(params.name);
   if (lock.locked) {
     return { ok: false, locked: true, retry_after_min: lock.retryMin,
              error: '錯誤次數過多，請 ' + lock.retryMin + ' 分鐘後再試' };
   }
   var user = identifyUserByPin_(params.pin, params.name);
   if (!user) {
-    var fails = pinFailRecord_();
+    var fails = pinFailRecord_(params.name);
     var left = PIN_FAIL_LIMIT_ - fails;
     if (left <= 0) {
       return { ok: false, locked: true, retry_after_min: PIN_LOCK_MIN_,
@@ -808,14 +1023,14 @@ function handleLogin_(params) {
     }
     return { ok: false, error: 'PIN 錯誤（再錯 ' + left + ' 次會鎖 ' + PIN_LOCK_MIN_ + ' 分鐘）' };
   }
-  pinFailClear_();
+  pinFailClear_(params.name);
   const token = generateToken_(user);
   var res = { ok: true, token: token, role: user.role, name: user.name, uid: user.uid };
   // v38：登入成功順便把「今日待辦」一起帶回去。
   // 前端原本要先 login（2.5 秒）拿到 token，才能再打 getTodayDigest（又 2.5 秒），
   // 兩趟一定是接力的、沒辦法平行；合併之後只剩一趟往返。
   // 整段 try/catch：彙總萬一出錯也絕不能害使用者登不進來。
-  try { res.digest = handleGetTodayDigest_({}); } catch (e) { /* 前端會自己再打一次 */ }
+  try { res.digest = handleGetTodayDigest_({ _role: user.role }); } catch (e) { /* 前端會自己再打一次 */ }
   return res;
 }
 
@@ -839,7 +1054,7 @@ function handleCreateQuote_(params) {
   row[MAIN_COLS.quoteType - 1] = quote.quoteType || '';
   row[MAIN_COLS.clientName - 1] = quote.clientName || '';
   row[MAIN_COLS.contactName - 1] = quote.contactName || '';
-  row[MAIN_COLS.clientTaxId - 1] = quote.clientTaxId || '';
+  row[MAIN_COLS.clientTaxId - 1] = taxIdText_(quote.clientTaxId);
   row[MAIN_COLS.contactPhone - 1] = quote.contactPhone || '';
   row[MAIN_COLS.clientAddress - 1] = quote.clientAddress || '';
   row[MAIN_COLS.quoteDate - 1] = quote.quoteDate || '';
@@ -876,6 +1091,8 @@ function handleCreateQuote_(params) {
   row[MAIN_COLS.showShipDate - 1] = quote.showShipDate || '';
 
   mainSheet.appendRow(row);
+  // 2026-09-23：統編欄設成純文字再寫一次，開頭的 0 才不會被轉成數字吃掉
+  try { mainSheet.getRange(mainSheet.getLastRow(), MAIN_COLS.clientTaxId).setNumberFormat('@').setValue(row[MAIN_COLS.clientTaxId - 1]); } catch (eTax) {}
 
   // 寫入品項 —— 一定要在鎖內做完（原本在 releaseLock 之後）：
   // 與 updateQuote 的「品項整表清掉重寫」並發時，這裡的 getLastRow()+1 可能落在對方即將覆寫的範圍，
@@ -1132,7 +1349,7 @@ function handleUpdateQuote_(params) {
       [MAIN_COLS.quoteType]: quote.quoteType,
       [MAIN_COLS.clientName]: quote.clientName,
       [MAIN_COLS.contactName]: quote.contactName,
-      [MAIN_COLS.clientTaxId]: quote.clientTaxId,
+      [MAIN_COLS.clientTaxId]: (quote.clientTaxId === undefined ? undefined : taxIdText_(quote.clientTaxId)),
       [MAIN_COLS.contactPhone]: quote.contactPhone,
       [MAIN_COLS.clientAddress]: quote.clientAddress,
       [MAIN_COLS.quoteDate]: quote.quoteDate,
@@ -1170,6 +1387,8 @@ function handleUpdateQuote_(params) {
     Object.keys(updates).forEach(function (col) {
       if (updates[col] !== undefined) rowArr[parseInt(col, 10) - 1] = updates[col];
     });
+    rowArr[MAIN_COLS.clientTaxId - 1] = taxIdText_(rowArr[MAIN_COLS.clientTaxId - 1]);
+    try { mainSheet.getRange(sheetRow, MAIN_COLS.clientTaxId).setNumberFormat('@'); } catch (eTax) {}   // 2026-09-23 統編保持文字
     mainSheet.getRange(sheetRow, 1, 1, effW_(mainSheet, MAIN_HEADERS)).setValues([rowArr]);
 
     if (quote.items) {
@@ -1246,13 +1465,21 @@ function handleDeleteQuote_(params) {
   return { ok: true };
 }
 
+/* 2026-09-23：統編一律當文字（開頭 0 不能被 Sheets 吃掉，例如酒肉朋友 00164695）。
+   純數字不足 8 碼 → 補回前導 0；讀、寫都過這一關。 */
+function taxIdText_(v) {
+  var s = String(v === null || v === undefined ? '' : v).trim();
+  if (/^\d{1,7}$/.test(s)) s = ('00000000' + s).slice(-8);
+  return s;
+}
+
 function rowToQuoteObject_(row) {
   return {
     quoteNo: row[MAIN_COLS.quoteNo - 1],
     quoteType: row[MAIN_COLS.quoteType - 1],
     clientName: row[MAIN_COLS.clientName - 1],
     contactName: row[MAIN_COLS.contactName - 1],
-    clientTaxId: row[MAIN_COLS.clientTaxId - 1],
+    clientTaxId: taxIdText_(row[MAIN_COLS.clientTaxId - 1]),
     contactPhone: row[MAIN_COLS.contactPhone - 1],
     clientAddress: row[MAIN_COLS.clientAddress - 1],
     quoteDate: formatDateValue_(row[MAIN_COLS.quoteDate - 1]),
@@ -1397,21 +1624,76 @@ function getQuoteWithItems_(quoteNo) {
   return quote;
 }
 
+/* ---- 2026-08-28 v64：正式文件套用 docopts 文件顯示設定（不顯示總計區／圖片大小／寄倉條款）---- */
+function docOptsOf_(quote) {
+  try {
+    var it = ((quote && quote.items) || []).find(function (i) { return i && i.itemType === 'docopts'; });
+    if (!it || !it.flavorList) return {};
+    var o = JSON.parse(it.flavorList);
+    return (o && typeof o === 'object') ? o : {};
+  } catch (e) { return {}; }
+}
+/* 2026-08-28 v68：報價單稅金顯示（docopts.taxDisplay='excl'＝未稅價＋稅額另計）。
+   含稅輸入（priceMode='inc'）時，正式文件品項金額 ÷(1+稅率) 換算成未稅；未稅輸入照印。 */
+function taxDocInfo_(quote) {
+  var dop = docOptsOf_(quote);
+  var excl = (dop.taxDisplay === 'excl');
+  var r = Number(quote && quote.taxRate) || 0;
+  var f = (excl && quote && quote.priceMode === 'inc' && r > 0) ? (1 / (1 + r / 100)) : 1;
+  return { excl: excl, f: f, rate: r };
+}
+/* 預設寄倉條款要跟前端 08_ownbrand.js 的 OB_STORAGE_DEFAULT 同步改 */
+var STORAGE_TERMS_DEFAULT_ = '本單酒品可寄放乙方倉庫並分批提領，提領請於出貨前 3 個工作天通知安排；自成交日起免費寄倉一年，期滿未提領部分之倉儲費用由雙方另行議定。';   // 2026-08-28 Molly 定稿；改這裡要跟前端 OB_STORAGE_DEFAULT（08_ownbrand.js）一起改
+function appendStorageSection_(body, quote) {
+  var o = docOptsOf_(quote);
+  if (!(o.storage && String(o.storage) !== '0' && String(o.storage) !== 'N')) return;
+  var txt = (typeof o.storageTerms === 'string' && o.storageTerms.trim()) ? o.storageTerms.trim() : STORAGE_TERMS_DEFAULT_;
+  body.appendParagraph('');
+  body.appendParagraph('寄倉條款').editAsText().setBold(true).setForegroundColor('#7C5E32').setFontSize(11);
+  String(txt).split('\n').forEach(function (line) {
+    line = line.trim();
+    if (!line) return;
+    body.appendParagraph(line).editAsText().setFontSize(10);
+  });
+}
 function appendImages_(body, quote) {
   var imgs = quote && quote.images;
   if (!imgs || !imgs.length) return;
   body.appendParagraph('附加圖片').setHeading(DocumentApp.ParagraphHeading.HEADING2);
-  var MAXW = 460;
+  /* 2026-08-28 v64：依 docopts 圖片大小排版（小＝一排三張／中＝一排兩張／大＝一排一張，
+     每張可個別覆蓋，舊單沒設定＝中），跟預覽/匯出 PDF 一致；並排用無框線表格。
+     內容寬約 532pt（Letter 612 − 左右邊界 40×2），扣掉儲存格內距後換算各尺寸寬度。 */
+  var o = docOptsOf_(quote);
+  /* setWidth 單位是像素（96dpi），轉成 PDF 時 ×0.75 變成點：216px→162pt、336px→252pt、613px→460pt */
+  var SIZES = { s: { w: 216, f: 3 }, m: { w: 336, f: 2 }, l: { w: 613, f: 1 } };
+  var defKey = SIZES[o.imgSize] ? o.imgSize : 'm';
+  var perImg = (o.imgSizes && o.imgSizes.length) ? o.imgSizes : [];
+  var rows = [], cur = [], fill = 0;
   for (var i = 0; i < imgs.length; i++) {
     var im = imgs[i];
     if (!im || !im.data) continue;
-    try {
-      var blob = Utilities.newBlob(Utilities.base64Decode(im.data), im.mime || 'image/jpeg', im.name || ('image_' + (i + 1)));
-      var inl = body.appendImage(blob);
-      var w = inl.getWidth(), h = inl.getHeight();
-      if (w && w > MAXW) { var sc = MAXW / w; inl.setWidth(Math.round(w * sc)); inl.setHeight(Math.round(h * sc)); }
-    } catch (e) {}
+    var key = SIZES[perImg[i]] ? perImg[i] : defKey;
+    var u = 1 / SIZES[key].f;
+    if (cur.length && fill + u > 1.0001) { rows.push(cur); cur = []; fill = 0; }
+    cur.push({ im: im, idx: i, key: key });
+    fill += u;
   }
+  if (cur.length) rows.push(cur);
+  rows.forEach(function (row) {
+    var table = body.appendTable([row.map(function () { return ''; })]);
+    try { table.setBorderWidth(0); } catch (e) {}
+    for (var c = 0; c < row.length; c++) {
+      var it = row[c];
+      var cell = table.getRow(0).getCell(c);
+      try {
+        var blob = Utilities.newBlob(Utilities.base64Decode(it.im.data), it.im.mime || 'image/jpeg', it.im.name || ('image_' + (it.idx + 1)));
+        var inl = cell.appendImage(blob);
+        var w = inl.getWidth(), h = inl.getHeight();
+        var maxW = SIZES[it.key].w;
+        if (w && w > maxW) { var sc = maxW / w; inl.setWidth(Math.round(w * sc)); inl.setHeight(Math.round(h * sc)); }
+      } catch (e) {}
+    }
+  });
 }
 
 function setupItemPricingColumns() {
@@ -1437,13 +1719,16 @@ function buildQuoteDoc_(quote) {
 
   appendHeader_(body, quote);
   appendClientInfo_(body, quote);
-  if (quote.quoteType === 'bottle') {
-    appendBottleTable_(body, quote);
-  } else {
+  /* 2026-08-28 v65：原本「不是 bottle 一律走宴會表」，但公版買斷/客製標/寄售月結單的品項
+     itemType 是 bottle，宴會表挑不到 → 這些單型的正式文件品項表只剩表頭。改成只有宴會走宴會表。 */
+  if (quote.quoteType === 'banquet') {
     appendBanquetTable_(body, quote);
+  } else {
+    appendBottleTable_(body, quote);
   }
   appendTotals_(body, quote);
   appendPaymentSection_(body, quote);
+  appendStorageSection_(body, quote);   // 2026-08-28 v64：開放客戶寄倉的條款（docopts.storage）
   appendNotesSection_(body, quote);
 
   appendImages_(body, quote);
@@ -1598,8 +1883,33 @@ function appendClientInfo_(body, quote) {
   body.appendParagraph('');
 }
 
+/* 2026-12-04 單價打折（Molly：製程多產出的酒以 9 折賣給客戶）。前端「單價打折」欄存檔時：
+   unitPrice＝折後單價（保留小數）、listPrice＝原單價、discount＝折數、docopts.pdisc=1。
+   正式文件這一列的單價格印「原價（劃線）／N折 $折後價」，小計照存的 subtotal（已是折後價算的）。
+   認定規則跟前端 loadQuoteIntoForm 一樣：有 pdisc 記號、不是公版單、原價>0、折數 1～9.9、原價×折數（小數 2 位）＝存的單價；
+   廠務匯入的單（fxImportPricing_ 也會填 listPrice／discount，但沒有記號）照舊只印單價。回傳折數（0＝沒打折）。 */
+function pdiscOfItem_(quote, it) {
+  var dop = docOptsOf_(quote);
+  if (!(dop.pdisc && String(dop.pdisc) !== '0' && String(dop.pdisc) !== 'N')) return 0;
+  if (quote.quoteType === 'ownbrand' || quote.quoteType === 'ownlabel') return 0;
+  var lp = Number(it.listPrice), n = Number(it.discount), up = Number(it.unitPrice) || 0;
+  if (!(lp > 0) || !(n >= 1 && n < 10)) return 0;
+  var calc = Math.round(lp * n / 10 * 100) / 100;
+  return Math.abs(calc - up) < 0.005 ? n : 0;
+}
+/* 單價留到小數 2 位（225×9折＝202.5 印 $202.5，跟網頁預覽的 cvP 一樣；整數照舊 $450），千分位同 fmtMoney_ */
+function fmtUnitPrice_(n) {
+  n = Math.round((Number(n) || 0) * 100) / 100;
+  var neg = n < 0; n = Math.abs(n);
+  var parts = String(n).split('.');
+  var s = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (parts[1] ? '.' + parts[1] : '');
+  return (neg ? '-$' : '$') + s;
+}
+
 function appendBottleTable_(body, quote) {
   const items = quote.items || [];
+  const _tx = taxDocInfo_(quote); const fm_ = function (n) { return fmtMoney_((Number(n) || 0) * _tx.f); };   // 2026-08-28 v68：未稅顯示金額換算
+  const fmU_ = function (n) { return fmtUnitPrice_((Number(n) || 0) * _tx.f); };   // 2026-12-04：單價欄留小數（打折後 202.5 這種不能印成 $203）
   const bottleItems = items.filter(i => i.itemType === 'bottle');
   const extraItems = items.filter(i => i.itemType === 'extra');
 
@@ -1609,43 +1919,55 @@ function appendBottleTable_(body, quote) {
 
   const header = ['品名'];
   if (hasLot) header.push('批次');
-  header.push('容量', '單價');
+  header.push('容量', '單價' + (_tx.excl ? '（未稅）' : ''));
   if (hasDed) header.push('前標費扣除');
   if (hasLogo) header.push('LOGO印刷費');
   header.push('瓶數', '小計');
 
   const rows = [header];
+  const pdRows = [];   // 2026-12-04：[表格列索引, 原價字串長度]，建好表格後把原價劃線
 
   bottleItems.forEach(it => {
+    const rowIdx = rows.length;
     const r = [it.name || '-'];
     if (hasLot) r.push(it.lot || '-');
-    r.push(it.volume ? (it.volume + 'ml') : '-', it.unitPrice ? fmtMoney_(it.unitPrice) : '-');
-    if (hasDed) r.push(Number(it.deduction) ? fmtMoney_(it.deduction) : '-');
-    if (hasLogo) r.push(Number(it.logoFee) ? fmtMoney_(it.logoFee) : '-');
-    r.push(String(it.qty || 0), fmtMoney_(it.subtotal));
+    const pdN = pdiscOfItem_(quote, it);
+    let priceCell = it.unitPrice ? fmU_(it.unitPrice) : '-';
+    if (pdN > 0) { const orig = fmU_(it.listPrice); priceCell = orig + '\n' + pdN + '折 ' + fmU_(it.unitPrice); pdRows.push([rowIdx, orig.length]); }
+    r.push(it.volume ? (it.volume + 'ml') : '-', priceCell);
+    if (hasDed) r.push(Number(it.deduction) ? fm_(it.deduction) : '-');
+    if (hasLogo) r.push(Number(it.logoFee) ? fm_(it.logoFee) : '-');
+    r.push(String(it.qty || 0), fm_(it.subtotal));
     rows.push(r);
   });
 
   extraItems.forEach(it => {
     const r = new Array(header.length).fill('');
     r[0] = it.name || '-';
-    r[header.length - 1] = fmtMoney_(it.subtotal);
+    r[header.length - 1] = fm_(it.subtotal);
     rows.push(r);
   });
 
-  styleItemsTable_(body.appendTable(rows));
+  const table = body.appendTable(rows);
+  styleItemsTable_(table);
+  // 2026-12-04 單價打折：原價那一行劃線、灰字；「N折 $折後價」照常
+  const priceCol = hasLot ? 3 : 2;
+  pdRows.forEach(function (p) {
+    try { table.getRow(p[0]).getCell(priceCol).editAsText().setStrikethrough(0, p[1] - 1, true).setForegroundColor(0, p[1] - 1, '#9A968C'); } catch (e) {}
+  });
 }
 
 function appendBanquetTable_(body, quote) {
   const items = quote.items || [];
-  const header = ['項目', '數量', '單位', '單價', '小計'];
+  const _tx = taxDocInfo_(quote); const fm_ = function (n) { return fmtMoney_((Number(n) || 0) * _tx.f); };   // 2026-08-28 v68：未稅顯示金額換算
+  const header = ['項目', '數量', '單位', '單價' + (_tx.excl ? '（未稅）' : ''), '小計'];
   const rows = [header];
 
   items.filter(i => i.itemType === 'banquet_group').forEach(it => {
     const name = it.flavorList ? (it.name + '（' + it.flavorList + '）') : it.name;
     rows.push([
       name || '-', String(it.qty || 0), it.unit || '杯',
-      it.unitPrice ? fmtMoney_(it.unitPrice) : '-', fmtMoney_(it.subtotal)
+      it.unitPrice ? fm_(it.unitPrice) : '-', fm_(it.subtotal)
     ]);
   });
 
@@ -1657,8 +1979,8 @@ function appendBanquetTable_(body, quote) {
     const nameCell = (it.name || '-') + (it.flavorList ? ('\n' + it.flavorList) : '');
     rows.push([
       nameCell, String(it.qty || 0), it.unit || '-',
-      it.unitPrice ? fmtMoney_(it.unitPrice) : '-',
-      isFree ? ('免費' + (orig ? ('（原價 ' + fmtMoney_(orig) + '）') : '')) : fmtMoney_(it.subtotal)
+      it.unitPrice ? fm_(it.unitPrice) : '-',
+      isFree ? ('免費' + (orig ? ('（原價 ' + fm_(orig) + '）') : '')) : fm_(it.subtotal)
     ]);
   });
 
@@ -1669,16 +1991,16 @@ function appendBanquetTable_(body, quote) {
     if (sd) {
       const a1 = Number(sd.unitPrice) || 0, a2 = Number(sd.deduction) || 0, q = Number(sd.qty) || 1;
       const per = a1 + (quote.svcMode === 'travel' ? a2 : 0);
-      rows.push([label, String(q), '位', fmtMoney_(per), fmtMoney_(quote.svcAmount)]);
+      rows.push([label, String(q), '位', fm_(per), fm_(quote.svcAmount)]);
     } else {
-      rows.push([label, '1', '-', fmtMoney_(quote.svcAmount), fmtMoney_(quote.svcAmount)]);
+      rows.push([label, '1', '-', fm_(quote.svcAmount), fm_(quote.svcAmount)]);
     }
   }
 
   items.filter(i => i.itemType === 'banquet_addon').forEach(it => {
     rows.push([
       it.name || '-', String(it.qty || 0), it.unit || '-',
-      it.unitPrice ? fmtMoney_(it.unitPrice) : '-', fmtMoney_(it.subtotal)
+      it.unitPrice ? fm_(it.unitPrice) : '-', fm_(it.subtotal)
     ]);
   });
 
@@ -1702,6 +2024,25 @@ function styleItemsTable_(table) {
 }
 
 function appendTotals_(body, quote) {
+  /* 2026-08-28 v64：報價單勾了「不顯示總計區」（docopts.hideTotals）就整塊不印，品項表照印 */
+  var _dop = docOptsOf_(quote);
+  if (_dop.hideTotals && String(_dop.hideTotals) !== '0' && String(_dop.hideTotals) !== 'N') return;
+  var _tx = taxDocInfo_(quote);   // 2026-08-28 v68：未稅顯示（docopts.taxDisplay='excl'）
+  if (_tx.excl) {
+    body.appendParagraph('');
+    addTotalLine_(body, '合計（未稅）', quote.itemsSubtotal, true);
+    var _fs = (quote.items || []).find(function (i) { return i.itemType === 'freeship'; });
+    var _fsA = _fs ? (Number(_fs.deduction) || Number(_fs.unitPrice) || 0) : 0;
+    if (_fsA > 0) {
+      var _pf = body.appendParagraph('免運優惠：' + fmtMoney_(_fsA * _tx.f) + '（本次免收運費，不列入應付）');
+      _pf.setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
+      _pf.editAsText().setFontSize(10).setForegroundColor('#A6824A');
+    }
+    var _pn = body.appendParagraph('以上金額為未稅價，營業稅' + (_tx.rate > 0 ? ('（' + _tx.rate + '%）') : '') + '另計。');
+    _pn.setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
+    _pn.editAsText().setFontSize(10).setForegroundColor('#6B6B63');
+    return;
+  }
   body.appendParagraph('');
   const subLabel = quote.priceMode === 'inc' ? '品項合計（未稅，自動回算）' : '品項合計（未稅）';
   addTotalLine_(body, subLabel, quote.itemsSubtotal, false);
@@ -1765,7 +2106,7 @@ function appendNotesSection_(body, quote) {
   }
   [
     '以下客戶簡稱甲方，凱文南坡萬實業社簡稱乙方。雙方確認此報價單內容無誤並於雙方各執一份，以維雙方權利。',
-    '匯款資訊：陽信銀行中興分行 (108)　02142-00230-91　凱文南坡萬實業社黃彥愷',
+    '匯款資訊：陽信銀行中興分行 (108)　02142-00230-91　凱文南坡萬實業社',
     '匯款完成後，敬請提供轉帳截圖或帳號後五碼，以便核對入帳，謝謝。'
   ].forEach(line => {
     body.appendParagraph(line).editAsText().setFontSize(9).setForegroundColor('#6B6B63');
@@ -1781,3 +2122,4 @@ function setPinCode() {
   props.setProperty('PIN_CODE', 'YOUR_PIN_HERE'); // <-- 在這裡填入你的 PIN，執行一次後可以把這行刪掉或改回佔位字
   return 'PIN code set.';
 }
+
