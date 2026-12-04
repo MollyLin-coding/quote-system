@@ -14,6 +14,21 @@ let DUAL_USER_PREF=null;
 function dualPrefReset(){ DUAL_USER_PREF=null; }
 let customItems=[],previewKind='std';
 let colDed=false, colLogo=false, colLot=false, colMark=false, colOwn=false, colGift=false;
+/* 2026-12-04 Molly：「製程多產出的酒會以 9 折賣出給客戶，報價單品項單價要可以設定打折」
+   → 瓶裝／寄售單多一個可開關的「單價打折」欄：每列填折數（9＝9折、8.5＝85折，留空＝不打折），
+     計價＝單價×折數，保留小數（225×9折＝202.5，不四捨五入成整數）；前標費／LOGO 不跟著打折。
+   ・存檔：unitPrice＝折後單價（訂單追蹤、合約、廠務等下游照舊讀 unitPrice），listPrice＝原單價、discount＝折數
+     （跟自有品牌「原價×折數」同兩欄；自有品牌本來就有那三欄，不顯示這欄）
+   ・報價單 PDF：原價劃線＋「9折 $450」，小計用折後價（Molly 選「原價劃線＋折後價」） */
+let colPDisc=false;
+/* 折數 → 數值：空白／0 以下／10 以上＝不打折（0）；1 以下（例 0.9）多半是打錯（-1，不套用、列上提示）；其餘照填的數字 */
+function pdiscVal(v){ const s=String(v==null?'':v).trim(); if(s==='') return 0; const n=parseFloat(s); if(!isFinite(n)||n<=0||n>=10) return 0; if(n<1) return -1; return n; }
+/* 折後單價：保留小數，只把浮點誤差收到小數兩位 */
+function pdiscPrice(p, n){ return Math.round((parseFloat(p)||0)*n/10*100)/100; }
+/* 這一列的有效折數（欄位沒開、自有品牌、沒填或打錯＝0） */
+function botPDiscOf(row){ if(!colPDisc||colOwn||!row) return 0; const el=row.querySelector('[data-f="pdisc"]'); const n=pdiscVal(el?el.value:''); return n>0?n:0; }
+/* 這一列實際計價用的單價：有打折＝折後價，否則＝單價欄 */
+function botUnitPrice(row){ const p=gv(row,'price'); const n=botPDiscOf(row); return n>0?pdiscPrice(p,n):p; }
 
 
 (()=>{
@@ -151,12 +166,13 @@ function setType(t){
 function goConsign(){ gotoPage('consign'); }
 
 // ── COLUMN TOGGLES (bottle) ──
-let botDedCache={}, botLogoCache={}, botLotCache={}, botGiftCache={};
+let botDedCache={}, botLogoCache={}, botLotCache={}, botGiftCache={}, botPDiscCache={};
 function toggleCol(which){
   if(which==='ded') colDed=!colDed;
   if(which==='logo') colLogo=!colLogo;
   if(which==='lot') colLot=!colLot;
   if(which==='gift') colGift=!colGift;
+  if(which==='pdisc') colPDisc=!colPDisc;   // 2026-12-04 單價打折
   document.getElementById('ctg-ded').classList.toggle('on',colDed);
   document.getElementById('ctg-logo').classList.toggle('on',colLogo);
   document.getElementById('ctg-lot').classList.toggle('on',colLot);
@@ -171,14 +187,17 @@ function toggleCol(which){
     const diEl=row.querySelector('[data-f="disc"]');
     const giftEl=row.querySelector('[data-f="gift"]');
     const markEl=row.querySelector('[data-f="mark"]');
+    const pdEl=row.querySelector('[data-f="pdisc"]');
     if(dedEl) botDedCache[id]=dedEl.value;
     if(logoEl) botLogoCache[id]=logoEl.value;
     if(lotEl) botLotCache[id]=lotEl.value;
     if(giftEl) botGiftCache[id]=giftEl.checked?1:0;   // 2026-09-01：欄位收起來時勾選狀態只剩快取，見下方 calc()
+    if(pdEl) botPDiscCache[id]=pdEl.value;            // 2026-12-04：單價打折欄收起來時折數留在快取，再打開會回來（收起來時不打折）
     /* 複檢 2026-08-06 #6：pid / 價格的 src 與手改旗標一定要一起帶走。
        少了 pid，重建後的列就跟公司報價檔脫鉤——級距價不再隨瓶數換、MOQ 提醒也消失。 */
     const priceEl=row.querySelector('[data-f="price"]');
     return {id,name:gs(row,'name'),lot:lotEl?lotEl.value:(botLotCache[id]||''),vol:gs(row,'vol'),price:gs(row,'price'),ded:botDedCache[id]||'',logo:botLogoCache[id]||'',qty:gs(row,'qty'),lp:lpEl?lpEl.value:'',disc:diEl?diEl.value:'',discManual:(diEl&&diEl.dataset.manual==='1')?1:0,gift:(giftEl?(giftEl.checked?1:0):(botGiftCache[id]||0)),mark:(markEl&&markEl.checked)?1:0,
+      pdisc:pdEl?pdEl.value:(botPDiscCache[id]||''),
       pid:row.dataset.pid||'', sku:row.dataset.sku||'', listprice:row.dataset.listprice||'',
       tierBaseQty:(row.dataset.tierBaseQty!=null?row.dataset.tierBaseQty:''),   // 複檢 2026-08-11 #2：切換欄位重建列時別把「還沒動過瓶數」的狀態弄丟
       priceSrc:(priceEl&&priceEl.dataset.src!=null)?priceEl.dataset.src:'', manual:(priceEl&&priceEl.dataset.manual==='1')?1:0};
@@ -196,6 +215,7 @@ function rebuildBotHeader(){
   cols.push('68px');                    // 容量
   if(colOwn) cols.push('76px','62px');  // 原價・折數（自有品牌）
   cols.push('80px');                    // 單價／計價
+  if(colPDisc&&!colOwn) cols.push('58px');   // 2026-12-04 單價打折（折數）
   if(colDed) cols.push('68px');
   if(colLogo) cols.push('68px');
   cols.push('60px','88px');
@@ -205,6 +225,9 @@ function rebuildBotHeader(){
   document.getElementById('ith-bot').style.gridTemplateColumns = cols.join(' ');
   { const e=document.getElementById('th-gift'); if(e) e.style.display=colGift?'':'none'; }
   { const e=document.getElementById('ctg-gift'); if(e) e.classList.toggle('on',colGift); }
+  // 2026-12-04 單價打折：自有品牌本來就有原價×折數，不顯示這個開關
+  { const e=document.getElementById('th-pdisc'); if(e) e.style.display=(colPDisc&&!colOwn)?'':'none'; }
+  { const e=document.getElementById('ctg-pdisc'); if(e){ e.style.display=colOwn?'none':''; e.classList.toggle('on',colPDisc&&!colOwn); } }
   { const e=document.getElementById('th-lot'); if(e){ e.style.display=colLot?'':'none'; e.textContent=colOwn?'原廠批次':'出貨批次'; } }
   { const e=document.getElementById('ctg-lot-lbl'); if(e) e.textContent=colOwn?'原廠批次':'出貨批次'; }
   { const e=document.getElementById('th-lp'); if(e) e.style.display=colOwn?'':'none'; }
@@ -230,6 +253,7 @@ function snapshotBotRows(){
       gift:(q('gift')?(q('gift').checked?1:0):(botGiftCache[id]||0)),
       lp:(q('lp')?q('lp').value:'')||'', disc:(q('disc')?q('disc').value:'')||'',
       discManual:(q('disc')&&q('disc').dataset.manual==='1')?1:0,
+      pdisc:(q('pdisc')?q('pdisc').value:(botPDiscCache[id]||''))||'',   // 2026-12-04 單價打折
       sku:row.dataset.sku||'', listprice:row.dataset.listprice||'',
       /* 2026-09-01 複檢：原本少了 pid／tierBaseQty／priceSrc，切換單別重建品項表之後
          這幾列就跟公司報價檔脫鉤——改瓶數不再換級距價、MOQ 提醒也不再出現，而且畫面完全看不出來。
@@ -259,6 +283,7 @@ function addBotRow(prefill){
   cols.push('68px');
   if(colOwn) cols.push('76px','62px');
   cols.push('80px');
+  if(colPDisc&&!colOwn) cols.push('58px');   // 2026-12-04 單價打折，跟 rebuildBotHeader 要一致
   if(colDed) cols.push('68px');
   if(colLogo) cols.push('68px');
   cols.push('60px','88px');
@@ -285,7 +310,12 @@ function addBotRow(prefill){
   } else {
     h += `
     <input type="number" min="0" placeholder="375" oninput="calc()" data-f="price" value="${prefill?.price||''}">`;
+    // 2026-12-04 單價打折：折數欄（9＝9折）；欄位收起來時折數只留在快取（不打折）
+    const _pd=(prefill&&prefill.pdisc!=null&&prefill.pdisc!=='')?String(prefill.pdisc):'';
+    if(colPDisc) h += `<input type="number" min="0" max="10" step="0.1" placeholder="不打折" oninput="calc()" data-f="pdisc" value="${escAttr(_pd)}" style="text-align:center" title="單價打折：9＝9折、8.5＝85折；留空＝不打折（例：製程多產出的酒 9 折）">`;
+    else if(_pd) botPDiscCache[id]=_pd;
   }
+  if(colOwn && prefill && prefill.pdisc) botPDiscCache[id]=String(prefill.pdisc);   // 切到自有品牌時先收著，切回瓶裝還在
   if(colDed) h += `<input type="number" placeholder="-2" oninput="calc()" data-f="ded" value="${prefill?.ded||''}">`;
   if(colLogo) h += `<input type="number" min="0" placeholder="25" oninput="calc()" data-f="logo" value="${prefill?.logo||''}">`;
   h += `
@@ -418,13 +448,14 @@ function copyBotRow(id){
   const row=document.getElementById(`r-${id}`); if(!row) return;
   const el=k=>row.querySelector(`[data-f="${k}"]`);
   const val=k=>{ const e=el(k); return e?e.value:''; };
-  const priceEl=el('price'), diEl=el('disc'), lotEl=el('lot'), dedEl=el('ded'), logoEl=el('logo'), giftEl=el('gift'), markEl=el('mark');
+  const priceEl=el('price'), diEl=el('disc'), lotEl=el('lot'), dedEl=el('ded'), logoEl=el('logo'), giftEl=el('gift'), markEl=el('mark'), pdEl=el('pdisc');
   addBotRow({
     name:val('name'), vol:val('vol'), price:val('price'), qty:'',          // ← 瓶數留空
     lot:lotEl?lotEl.value:(botLotCache[id]||''),
     ded:dedEl?dedEl.value:(botDedCache[id]||''),
     logo:logoEl?logoEl.value:(botLogoCache[id]||''),
     lp:val('lp'), disc:diEl?diEl.value:'', discManual:(diEl&&diEl.dataset.manual==='1')?1:0,
+    pdisc:pdEl?pdEl.value:(botPDiscCache[id]||''),   // 2026-12-04 單價打折跟著複製
     gift:(giftEl?(giftEl.checked?1:0):(botGiftCache[id]||0)), mark:(markEl&&markEl.checked)?1:0,
     pid:row.dataset.pid||'', sku:row.dataset.sku||'', listprice:row.dataset.listprice||'',
     tierBaseQty:(row.dataset.tierBaseQty!=null?row.dataset.tierBaseQty:''),
@@ -441,6 +472,7 @@ function copyBotRow(id){
   botLogoCache[nid]=logoEl?logoEl.value:(botLogoCache[id]||'');
   botLotCache[nid]=lotEl?lotEl.value:(botLotCache[id]||'');
   botGiftCache[nid]=giftEl?(giftEl.checked?1:0):(botGiftCache[id]||0);
+  botPDiscCache[nid]=pdEl?pdEl.value:(botPDiscCache[id]||'');
   calc();
   const q=document.querySelector(`#r-${nid} [data-f="qty"]`); if(q) q.focus();
   const nm=String(val('name')||'').split('\n')[0].trim();
@@ -448,7 +480,7 @@ function copyBotRow(id){
 }
 function delBotRow(id){
   const el=document.getElementById(`r-${id}`); if(el) el.remove();
-  delete botDedCache[id]; delete botLogoCache[id]; delete botLotCache[id]; delete botGiftCache[id];
+  delete botDedCache[id]; delete botLogoCache[id]; delete botLotCache[id]; delete botGiftCache[id]; delete botPDiscCache[id];
   botItems=botItems.filter(i=>i!==id); calc();
 }
 /* ---- 品項明細調整順序（botItems 陣列是各處的資料順序來源，重排陣列＋DOM 即可）---- */
@@ -696,7 +728,8 @@ function calc(){
         const lpEl=row.querySelector('[data-f="lp"]'),diEl=row.querySelector('[data-f="disc"]'),pEl=row.querySelector('[data-f="price"]');
         if(lpEl&&diEl&&pEl){ const lp=parseFloat(lpEl.value)||0; const dv=diEl.value.trim(); const f=dv===''?1:((parseFloat(dv)||0)/10); pEl.value=lp>0?Math.round(lp*f):''; }
       }
-      const p=gv(row,'price'),d=colDed?gv(row,'ded'):0,l=colLogo?gv(row,'logo'):0,q=gv(row,'qty');
+      // 2026-12-04 單價打折：計價用折後單價（botUnitPrice；沒開欄位／沒打折＝單價欄）
+      const p=botUnitPrice(row),d=colDed?gv(row,'ded'):0,l=colLogo?gv(row,'logo'):0,q=gv(row,'qty');
       const lineRaw=(p+d+l)*q;
       /* 2026-09-01 複檢：把「贈品／不計價」欄收起來時 checkbox 根本不存在，原本一律當成要收錢
          → 總計無聲變大、灰底劃線也消失，畫面上完全看不出來。改成欄位不在時讀快取。 */
@@ -706,8 +739,13 @@ function calc(){
       if(!isGift) rawSub+=lineRaw;   // 贈品／不計價：顯示金額但不計入總計
       const el=document.getElementById(`rs-${id}`);
       if(el){
-        if(isGift) el.innerHTML = lineRaw?`<span style="text-decoration:line-through;color:#A8A69C">$${Math.round(lineRaw).toLocaleString()}</span> <span style="color:#A6824A;font-weight:700">贈</span>`:'—';
-        else el.textContent=lineRaw?'$'+Math.round(lineRaw).toLocaleString():'—';
+        // 打折的列在小計下面標「9折 $450」；折數打成 1 以下（例 0.9）不套用、提示
+        const pdN=botPDiscOf(row);
+        const pdEl=(colPDisc&&!colOwn)?row.querySelector('[data-f="pdisc"]'):null;
+        const pdNote = pdN>0 ? `<div style="font-size:10.5px;color:#A6824A;font-weight:600;line-height:1.3">${pdN}折 $${p.toLocaleString(undefined,{maximumFractionDigits:2})}</div>`
+          : ((pdEl && pdiscVal(pdEl.value)===-1) ? '<div style="font-size:10.5px;color:#B4472E;line-height:1.3">折數請填 1～9.9（9＝9折）</div>' : '');
+        if(isGift) el.innerHTML = (lineRaw?`<span style="text-decoration:line-through;color:#A8A69C">$${Math.round(lineRaw).toLocaleString()}</span> <span style="color:#A6824A;font-weight:700">贈</span>`:'—')+pdNote;
+        else el.innerHTML=(lineRaw?'$'+Math.round(lineRaw).toLocaleString():'—')+pdNote;
       }
     });
   } else {
@@ -1259,6 +1297,9 @@ function buildDocOptsItem(){
     if(qo&&qo.checked){ o.quoteOnly=1; extra=true; } }
   { const td=document.getElementById('f-taxdisplay');
     if(td&&td.value==='excl'){ o.taxDisplay='excl'; extra=true; } }
+  /* 2026-12-04 單價打折：有列真的打了折才記 pdisc:1。重開時看這個記號才把 listPrice／discount 當成「單價打折」，
+     廠務匯入的單（fxImportPricing_ 也會填 listPrice／discount）沒有這個記號，打開跟以前一模一樣。 */
+  if(colPDisc && !colOwn && botItems.some(id=>{ const r=document.getElementById(`r-${id}`); return r && botPDiscOf(r)>0; })){ o.pdisc=1; extra=true; }
   if(!hide && size==='m' && !sizes.some(Boolean) && !extra) return null;
   return { itemType:'docopts', name:'文件顯示設定', lot:'', volume:'', unitPrice:0, deduction:0, logoFee:0, qty:1, unit:'', subtotal:0, flavorList:JSON.stringify(o) };
 }
@@ -1325,8 +1366,8 @@ function resetAll(skipConfirm){
     if(typeof QUOTE_WAS_QO!=='undefined') QUOTE_WAS_QO=false; } // 純報價勾選回預設（稅金顯示 select 由上方通用迴圈清回''＝含稅）
   if(typeof rqResetFields==='function') rqResetFields();   // 2026-12-01：「取代舊單」勾選與單號清掉
   if(typeof obFillTiers==='function') obFillTiers(null,true);
-  botDedCache={}; botLogoCache={}; botLotCache={}; botGiftCache={};
-  colDed=false; colLogo=false; colLot=false; colGift=false;
+  botDedCache={}; botLogoCache={}; botLotCache={}; botGiftCache={}; botPDiscCache={};
+  colDed=false; colLogo=false; colLot=false; colGift=false; colPDisc=false;
   colMark=false;
   colOwn=(qType==='ownbrand'||qType==='ownlabel');
   document.getElementById('ctg-ded').classList.remove('on');
