@@ -316,10 +316,11 @@
         <div class="ctg" id="ctg-ded" onclick="toggleCol('ded')"><span class="dot"></span>前標費扣除</div>
         <div class="ctg" id="ctg-logo" onclick="toggleCol('logo')"><span class="dot"></span>LOGO印刷費</div>
         <div class="ctg" id="ctg-gift" onclick="toggleCol('gift')"><span class="dot"></span>贈品／不計價</div>
+        <div class="ctg" id="ctg-pdisc" onclick="toggleCol('pdisc')" title="品項單價打折（例：製程多產出的酒 9 折）：每列填折數，9＝9折"><span class="dot"></span>單價打折</div>
       </div>
       <div class="tbl-scroll">
         <div id="ith-bot" class="ith" style="grid-template-columns:2fr 68px 80px 60px 88px 44px">
-          <span>品名</span><span id="th-lot" style="display:none">出貨批次</span><span>容量ml</span><span id="th-lp" style="display:none;text-align:right">原價</span><span id="th-disc" style="display:none;text-align:center">折數</span><span id="th-price">單價</span><span id="th-ded" style="display:none">前標費扣除</span><span id="th-logo" style="display:none">LOGO印刷</span><span>瓶數</span><span style="text-align:right">小計</span><span id="th-mark" style="display:none;text-align:center">代工／貼牌</span><span id="th-gift" style="display:none;text-align:center">贈</span><span></span>
+          <span>品名</span><span id="th-lot" style="display:none">出貨批次</span><span>容量ml</span><span id="th-lp" style="display:none;text-align:right">原價</span><span id="th-disc" style="display:none;text-align:center">折數</span><span id="th-price">單價</span><span id="th-pdisc" style="display:none;text-align:center">折數</span><span id="th-ded" style="display:none">前標費扣除</span><span id="th-logo" style="display:none">LOGO印刷</span><span>瓶數</span><span style="text-align:right">小計</span><span id="th-mark" style="display:none;text-align:center">代工／貼牌</span><span id="th-gift" style="display:none;text-align:center">贈</span><span></span>
         </div>
         <datalist id="vol-options"><option value="100"><option value="500"><option value="550"><option value="4000"></datalist>
         <div id="itbody-bot"></div>
@@ -1427,9 +1428,9 @@
 </div>
 
 <script src="js/00_utils.js?v=20261126b"></script>
-<script src="js/01_quote_form.js?v=20261201a"></script>
-<script src="js/01b_quote_preview.js?v=20261202g"></script>
-<script src="js/02_core_api.js?v=20261202g"></script>
+<script src="js/01_quote_form.js?v=20261204a"></script>
+<script src="js/01b_quote_preview.js?v=20261204a"></script>
+<script src="js/02_core_api.js?v=20261204a"></script>
 <script src="js/03_quote_custom.js?v=20261202a"></script>
 <script src="js/04_company.js?v=20261021d"></script>
 <script src="js/05_orders.js?v=20261203b"></script>
