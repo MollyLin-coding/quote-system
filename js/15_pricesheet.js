@@ -231,10 +231,11 @@ function psSheetHtml(m, base){
 /* 2026-12-01：通路報價單頁加「客製酒標方案說明」兩份（婚禮・紀念時刻／企業訂製），所有帳號可看、可下載。
    這兩份是固定排版的文宣，不讀主檔：預覽放 assets/plans/*.html，下載直接給排好版的 PDF（不走列印視窗）。
    折數或文案改了，要重產 html 與 pdf 兩個檔並把 PS_DOC_VER 加一版。 */
-const PS_DOC_VER='20261203a';
+const PS_DOC_VER='20261204b';
 const PS_DOCS={
   wedding:  {name:'客製酒標方案說明｜婚禮・紀念時刻', html:'assets/plans/plan_wedding.html',   pdf:'assets/plans/plan_wedding.pdf',   file:'凱文南坡萬實業社 · 客製酒標方案說明（婚禮・紀念時刻）.pdf'},
-  corporate:{name:'客製酒標方案說明｜企業訂製',       html:'assets/plans/plan_corporate.html', pdf:'assets/plans/plan_corporate.pdf', file:'凱文南坡萬實業社 · 客製酒標方案說明（企業訂製）.pdf'}
+  corporate:{name:'客製酒標方案說明｜企業訂製',       html:'assets/plans/plan_corporate.html', pdf:'assets/plans/plan_corporate.pdf', file:'凱文南坡萬實業社 · 客製酒標方案說明（企業訂製）.pdf'},
+  odm:      {name:'專屬配方方案說明｜ODM／OEM',     html:'assets/plans/plan_odm.html',       pdf:'assets/plans/plan_odm.pdf',       file:'凱文南坡萬實業社 · 專屬配方方案說明（ODM／OEM）.pdf'}
 };
 function psDocKey(){ const s=document.getElementById('ps-doc'); const v=s?s.value:'channel'; return PS_DOCS[v]?v:'channel'; }
 function psShowDocUi(key){
