@@ -33,7 +33,9 @@ var FACTORY_MAP_HEADERS = ['kind', 'qs_name', 'factory_name', 'note', 'updated_a
 var FX_TYPE_OEM = '代工訂單(全客製/換前標)';
 var FX_TYPE_SHIP = '自有酒款出貨訂單(有金流)';
 var FX_IMPORT_TYPES = [FX_TYPE_OEM, FX_TYPE_SHIP, '自有酒款庫存出貨訂單'];   // 反向匯入只收「有金流」兩型（舊字串相容）
-var FX_PUSH_QUOTE_TYPES = { bottle: FX_TYPE_OEM, ownbrand: FX_TYPE_SHIP, ownlabel: FX_TYPE_SHIP };
+// 2026-12-07 Molly：公版酒／客製標（ownlabel）轉到廠務要統一成「換前標」——類型＝代工訂單、客戶名加「換前標-」（見 fxPushClientName_）
+var FX_PUSH_QUOTE_TYPES = { bottle: FX_TYPE_OEM, ownbrand: FX_TYPE_SHIP, ownlabel: FX_TYPE_OEM };
+var FX_OWNLABEL_PREFIX = '換前標-';
 // 廠務客戶名前綴（反向匯入時剝掉來對報價系統客戶主檔）
 var FX_CLIENT_PREFIX_RE = /^(OEM-|全客製-|換前標-|經銷商[－-]|經銷商)/;
 // 廠務「運費支付方」選項（字串要跟廠務 index.html dlv_feepayer 完全一致）
@@ -257,6 +259,29 @@ function fxShouldImport_(o) {
   return c >= since;
 }
 function fxLotDigits_(lot) { var m = String(lot == null ? '' : lot).match(/\d+/); return m ? m[0] : ''; }
+// 2026-12-07：推給廠務的 Lot 要保留「36-2」這種子批號（fxLotDigits_ 只取第一組數字，36-2 會變 36）。
+// 認得：「Lot 36-2」「lot2」「Lot13」「36-2」「18」；文字裡沒有 Lot 字樣又不是純批號的（例「2026-11 寄售月結」「A版・含稅」）回 ''。
+function fxLotOf_(lot) {
+  var s = String(lot == null ? '' : lot).trim(); if (!s) return '';
+  var m = s.match(/lot\s*[:：#]?\s*(\d+(?:-\d+)*)/i) || s.match(/^(\d+(?:-\d+)*)$/);
+  return m ? m[1] : '';
+}
+// 報價單的 Lot：先看瓶裝品項的批號欄，沒有再看「批次標籤」（itemType＝taglabel 的批號欄；Babyface 20261202-01 的 Lot 20 只寫在這裡）
+function fxQuoteLot_(quote) {
+  var lot = '';
+  (quote.items || []).some(function (it) { if (String(it.itemType) === 'bottle' && fxLotOf_(it.lot)) { lot = fxLotOf_(it.lot); return true; } return false; });
+  if (!lot) (quote.items || []).some(function (it) { if (String(it.itemType) === 'taglabel' && fxLotOf_(it.lot)) { lot = fxLotOf_(it.lot); return true; } return false; });
+  if (!lot && quote.tagLot) lot = fxLotOf_(quote.tagLot);
+  return lot;
+}
+// 推給廠務的客戶名：對照表有就用對照表；客製標（ownlabel）沒有對照時加「換前標-」
+function fxPushClientName_(map, quote) {
+  var mapped = fxMapLookup_(map, 'client', 'qs_name', 'factory_name', quote.clientName);
+  if (mapped) return mapped;
+  var name = String(quote.clientName || '').trim();
+  if (String(quote.quoteType) === 'ownlabel' && name && !FX_CLIENT_PREFIX_RE.test(name)) return FX_OWNLABEL_PREFIX + name;
+  return name;
+}
 function fxVolMl_(v) { var m = String(v == null ? '' : v).match(/\d+(\.\d+)?/); return m ? m[0] : ''; }
 function fxNum_(v) { if (v === '' || v == null) return ''; var n = Number(v); return isNaN(n) ? '' : n; }
 // 報價單裡「運費」：extra 品項名稱含「運費」的列正負相抵（複檢 0923：「運費折抵」−300 要抵掉自動加的運費 300），最少 0。
@@ -341,8 +366,7 @@ function fxBuildOrderPayload_(quote, os, map) {
       return { product: fxProductToFactory_(map, it.name), sheet: '', volume: (fxVolMl_(it.volume) ? fxVolMl_(it.volume) + 'ml' : ''),
         bottleType: '', qty: Math.floor(Number(it.qty)) || 0, status: '待製作' };
     }).filter(function (it) { return it.qty > 0; });
-  var lot = '';
-  (quote.items || []).some(function (it) { if (String(it.itemType) === 'bottle' && fxLotDigits_(it.lot)) { lot = fxLotDigits_(it.lot); return true; } return false; });
+  var lot = fxQuoteLot_(quote);
   var conv = fxConv_(fxExclOfItems_(quote.items), quote.grandTotal, quote.taxAmount);
   var gt = conv.excl ? conv.net : (Number(quote.grandTotal) || 0);           // 未稅顯示的單＝送未稅總計（Molly 2026-09-10 選 A）
   var ship = fxConvAmt_(fxShippingOfItems_(quote.items), conv) || 0;        // 廠務「總金額」不含運費、運費另有「運費金額」欄
@@ -350,14 +374,17 @@ function fxBuildOrderPayload_(quote, os, map) {
   var dep = os ? fxConvAmt_(os.deposit_amt, oc) : '';
   var fin = os ? fxConvAmt_(os.final_amt, oc) : '';
   if (conv.excl && dep !== '' && fin !== '' && (dep + fin) !== gt && Math.round((fxNum_(os.deposit_amt) + fxNum_(os.final_amt))) === conv.gt) fin = gt - dep;   // 換算後進位差，讓訂金＋尾款＝總計
+  // 2026-12-07：訂單追蹤沒填訂金也沒填尾款（Babyface 20261202-01）→ 尾款＝總額，廠務那邊才不會整欄空白
+  if (dep === '' && fin === '') fin = gt;
   var balance = (fin !== '') ? fin : (dep !== '' ? Math.max(0, gt - dep) : gt);
   var taxNote = conv.excl ? '｜報價單未稅顯示：未稅 ' + conv.net + '（含稅 ' + conv.gt + '，稅 ' + conv.tax + '）' : '';
   var depositStatus = (os && os.final_date) ? '已結清' : ((os && os.deposit_date) ? '已收訂' : '未收');
   return {
     quoteNo: quote.quoteNo,
-    client: fxClientToFactory_(map, quote.clientName),
+    client: fxPushClientName_(map, quote),
     orderType: FX_PUSH_QUOTE_TYPES[String(quote.quoteType)] || FX_TYPE_OEM,
-    deliveryDate: (os && os.ship_date_est) || quote.expectedShipDate || '',
+    // 2026-12-07：報價單沒填預計出貨日、訂單追蹤也沒有時，用實際出貨日（已出貨才建單的情況），不再送空白
+    deliveryDate: (os && os.ship_date_est) || quote.expectedShipDate || (os && os.ship_date_actual) || '',
     actualDeliveryDate: (os && os.ship_date_actual) || '',
     items: JSON.stringify(items),
     total: Math.max(0, gt - ship), balance: balance, depositStatus: depositStatus,
@@ -605,7 +632,7 @@ function fxSyncShipments_(quoteNo, o, shipRows, existingShips, opts) {
   });
   var batches = Object.keys(bySeq).map(function (k) { return bySeq[k]; }).sort(function (a, b) { return a.seq - b.seq; });
   var changed = 0;
-  var lotTxt = fxLotDigits_(o.lot) ? ' Lot ' + fxLotDigits_(o.lot) : '';
+  var lotTxt = fxLotOf_(o.lot) ? ' Lot ' + fxLotOf_(o.lot) : '';
   batches.forEach(function (b) {
     var tag = fxShipTag_(o.orderNo, b.seq);
     var summary = b.lines.map(function (l) { return l.product + '×' + l.qty; }).join('、');
@@ -679,7 +706,7 @@ function fxImportOrder_(o, map, customers, priceCtx) {
     var price = fxLookupPrice_(priceCtx, clientName, name, vol);
     var lineSub = (price !== '' ? Number(price) * qty : 0);
     sub += lineSub;
-    items.push({ itemType: 'bottle', name: name, lot: (fxLotDigits_(o.lot) ? 'Lot ' + fxLotDigits_(o.lot) : ''), volume: vol,
+    items.push({ itemType: 'bottle', name: name, lot: (fxLotOf_(o.lot) ? 'Lot ' + fxLotOf_(o.lot) : ''), volume: vol,
       unitPrice: (price !== '' ? price : 0), deduction: 0, logoFee: 0, qty: qty, unit: '瓶', subtotal: lineSub,
       flavorList: '', is_oem: (quoteType === 'bottle' ? 'Y' : 'N'), is_label: 'N', listPrice: '', discount: '', noCharge: 'N' });
   });
@@ -1431,7 +1458,7 @@ function handleGetFactoryConsignPending_(params) {
     var no = String(o.orderNo || '');
     out.push({ orderNo: no, dealer: dealer, customer_id: String(cid), status: st,
       deliveryDate: fxcYmd_(o.deliveryDate), actualDeliveryDate: fxcYmd_(o.actualDeliveryDate),
-      nextSeq: Math.max(maxSeq[no] || 0, Math.floor(Number(o.shipBatches)) || 0) + 1, lot: fxLotDigits_(o.lot), pm: String(o.pm || ''), items: items });
+      nextSeq: Math.max(maxSeq[no] || 0, Math.floor(Number(o.shipBatches)) || 0) + 1, lot: fxLotOf_(o.lot), pm: String(o.pm || ''), items: items });
   });
   out.sort(function (a, b) { return String(a.deliveryDate || '9999').localeCompare(String(b.deliveryDate || '9999')) || String(a.orderNo).localeCompare(String(b.orderNo)); });
   return { ok: true, configured: true, orders: out, unmapped: unmapped, at: tpeNow_() };
