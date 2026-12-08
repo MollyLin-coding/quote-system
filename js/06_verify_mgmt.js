@@ -453,17 +453,19 @@ function collectCustomQuote(){
       subval:row.querySelector('[data-f="subval"]').value });
   });
   const pm=s=>parseFloat(String(s).replace(/[^0-9.\-]/g,''))||0;
+  const cx=(typeof cxCollect==='function')?cxCollect():{client:{},totals:{}};   // 2026-12-08 純報價／出貨日／額外費用／付款條件
   return {
     quote_no:v('c-no').trim(), tag:v('c-tag').trim(), client:v('c-cli').trim(), contact:v('c-con').trim(),
     quote_date:v('c-dt'), expiry:v('c-ex'), tax_mode:v('c-taxmode'), tax_rate:v('c-taxrate'),
     headers_json:JSON.stringify({ name:v('c-h-name'), qty:v('c-h-qty'), unit:v('c-h-unit'), price:v('c-h-price'), sub:v('c-h-sub') }),
     items_json:JSON.stringify(items),
-    totals_json:JSON.stringify({ sub:pm(document.getElementById('c-t-sub').textContent), tax:pm(document.getElementById('c-t-tax').textContent), total:pm(document.getElementById('c-t-tot').textContent) }),
+    totals_json:JSON.stringify({ sub:pm(document.getElementById('c-t-sub').textContent), tax:pm(document.getElementById('c-t-tax').textContent), total:pm(document.getElementById('c-t-tot').textContent), wine:cx.totals.wine, ext:cx.totals.ext }),
     // 客戶統編/發票抬頭/電話/地址/出貨資訊：包成一個 JSON 欄位存放，後端只要新增這一欄即可，不用逐一新增欄位
     client_json:JSON.stringify({
       tax_id:v('c-tax').trim(), invoice_title:v('c-inv').trim(), phone:v('c-ph').trim(), address:v('c-ad').trim(),
       ship_same:document.getElementById('c-shipsame')?document.getElementById('c-shipsame').checked:true,
-      ship_contact:v('c-shipcon').trim(), ship_phone:v('c-shipph').trim(), ship_address:v('c-shipad').trim()
+      ship_contact:v('c-shipcon').trim(), ship_phone:v('c-shipph').trim(), ship_address:v('c-shipad').trim(),
+      ...cx.client
     })
   };
 }
@@ -478,12 +480,23 @@ async function saveCustomToBackend(){
     _busy.customSave=false; btnBusy('c-save-backend',false); return;
   }
   if(!(parseJsonSafe(q.items_json,[]).length)){ toast('請先填寫內容再儲存','err'); _busy.customSave=false; btnBusy('c-save-backend',false); return; }
+  // 2026-12-08 勾了「取代舊單」→ 單號要像樣；純報價與取代互斥
+  const rq=(typeof cxReplaceWanted==='function')?cxReplaceWanted():null;
+  if(rq===false){ _busy.customSave=false; btnBusy('c-save-backend',false); return; }
+  const wasNew=!CX_EDITING;
+  const wasQo=!!CX_WAS_QO;
   try{
     const d=await apiCall({ action:'saveCustomQuote', token:AUTH_TOKEN, quote:q });
     if(!d.ok){ toast(d.error||'儲存失敗','err'); return; }
     const saved=d.quote||q;
     if(saved.quote_no) document.getElementById('c-no').value=saved.quote_no;
     toast('已儲存到後台：'+(saved.quote_no||''),'ok');
+    FORM_DIRTY=false;
+    if(typeof cxAfterSave==='function'){ try{ await cxAfterSave(saved, {wasNew, wasQo}); }catch(e){} }
+    CX_EDITING=saved.quote_no||CX_EDITING;
+    CX_WAS_QO=!!parseJsonSafe(saved.client_json,{}).quote_only;
+    if(typeof cxUpdateVis==='function') cxUpdateVis();
+    if(rq && typeof rqRun==='function') await rqRun(rq.old, saved.quote_no, true);   // 自訂單先存好，再取代舊單（中途取消／失敗，這張照樣存著、舊單不動）
     loadMyCustomQuotes();
   }catch(e){ toast(e.message||'儲存失敗','err'); }
   finally{ _busy.customSave=false; btnBusy('c-save-backend',false); }
@@ -537,6 +550,7 @@ async function loadCustomQuoteByNo(no, asCopy, opts){
   document.getElementById('c-rows').innerHTML=''; customItems=[];
   parseJsonSafe(q.items_json,[]).forEach(it=> addCustomRow(it));
   if(customItems.length===0) addCustomRow();
+  if(typeof cxLoad==='function'){ cxLoad(ci, asCopy); CX_EDITING=asCopy?null:(q.quote_no||null); cxUpdateVis(); cxOwnerOnlyBlocks(); }   // 2026-12-08
   syncCustomPills(); calcCustom();
   if(opts && opts.noNav) return true;   // 2026-12-02：預覽只載入表單、不切到自訂報價單頁
   gotoPage('custom');
