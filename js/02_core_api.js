@@ -672,7 +672,7 @@ function rqFmt(x){
   if(x.field==='status' && typeof stageLabel==='function') return stageLabel(x.value);
   return String(x.value);
 }
-async function rqRun(oldNo, newNo){
+async function rqRun(oldNo, newNo, isCustom){
   let p;
   try{ p=await apiCall({action:'replaceQuote', token:AUTH_TOKEN, old_no:oldNo, new_no:newNo, dry:'1'}); }
   catch(e){ alert(`報價單 ${newNo} 已存好，但取代舊單沒有做：${e.message||'連線失敗'}\n舊單 ${oldNo} 沒有動；要的話打開這張、再勾一次「取代舊單」存檔就好。`); return; }
@@ -696,7 +696,8 @@ async function rqRun(oldNo, newNo){
   catch(e){ alert('取代舊單失敗：'+(e.message||'連線失敗')+'\n舊單沒有作廢；可以打開這張再勾一次「取代舊單」存檔重試。'); return; }
   if(!r||!r.ok){ alert('取代舊單失敗：\n'+((r&&r.error)||'不明原因')); return; }
   rqResetFields();
-  if(r.to_order){ const qo=document.getElementById('f-quoteonly'); if(qo) qo.checked=false; if(typeof QUOTE_WAS_QO!=='undefined') QUOTE_WAS_QO=false; if(typeof updateOrdProgVisibility==='function') updateOrdProgVisibility(); }
+  if(isCustom && typeof cxAfterReplace==='function') cxAfterReplace(r);   // 2026-12-08 自訂單取代舊單
+  if(r.to_order && !isCustom){ const qo=document.getElementById('f-quoteonly'); if(qo) qo.checked=false; if(typeof QUOTE_WAS_QO!=='undefined') QUOTE_WAS_QO=false; if(typeof updateOrdProgVisibility==='function') updateOrdProgVisibility(); }
   REC_QUOTES=null;
   toast(`已取代：${oldNo} 作廢，訂單追蹤${r.link_result?'、廠務連結':''}都在 ${newNo}`,'ok');
   const extra=(r.warn||[]).filter(w=>(p.warn||[]).indexOf(w)<0);   // 確認視窗沒列過的（例：廠務那邊的對應報價單號改不了）
@@ -939,7 +940,7 @@ function recTypeBadge(t){
    ③正式訂單在類型下面標訂單進度（讀訂單追蹤；沒載過就背景載一次）
    ④每列按鈕固定位置：開啟・預覽・驗收單（沒有驗收單的類型留空位，不會整排錯位），複製／刪除收進「⋯」 */
 let REC_KIND='';   // ''＝全部、'order'＝正式訂單、'qo'＝純報價
-function recIsQuoteOnly(q){ return !q._custom && (q.status==='純報價'||q.quoteOnly==='Y'); }
+function recIsQuoteOnly(q){ return q._custom ? !!q.quoteOnly : (q.status==='純報價'||q.quoteOnly==='Y'); }
 function recSetKind(k){ REC_KIND=k||''; renderRecords(); }
 function recOrderStage(no){
   if(typeof ORDERS_CACHE==='undefined' || !Array.isArray(ORDERS_CACHE)) return null;
@@ -978,7 +979,8 @@ function renderRecords(){
     // 自訂報價單備份也一併列入（正規化成同一種列格式，quoteType='custom'）
     const customs=(REC_CUSTOM||[]).map(c=>({ _custom:true, quoteNo:c.quote_no, clientName:c.client,
       quoteType:'custom', quoteDate:String(c.quote_date||'').slice(0,10),
-      grandTotal:(parseJsonSafe(c.totals_json,{}).total)||0 }));
+      grandTotal:(parseJsonSafe(c.totals_json,{}).total)||0,
+      quoteOnly: !!(parseJsonSafe(c.client_json,{}).quote_only) }));   // 2026-12-08 自訂單也有純報價
     let merged=(tf==='custom')?customs.slice():(tf?quotes.filter(q=>q.quoteType===tf):quotes.concat(customs));
     merged.forEach(q=>{ q._lot=recLotOf(q.quoteNo, q.tagLot); });
     // 搜尋：客戶／單號／Lot 都比對（打「15」就找得到 Lot 15）
@@ -1024,7 +1026,7 @@ function renderRecords(){
       if(q._custom){
         return head+`<tr class="clickable${qo?' is-qo':''}" onclick="recOpenCustom('${no}')">
           <td class="mc-main rec-id">${main}</td>
-          <td data-l="類型" class="rec-type">${recTypeBadge('custom')}${stgBadge}</td>
+          <td data-l="類型" class="rec-type">${recTypeBadge('custom')}${qoBadge}${stgBadge}</td>
           <td data-l="報價日" class="rec-date">${escHtml(q.quoteDate||'—')}</td>
           <td data-l="總計" class="rec-total">${total}</td>
           <td class="rec-actions" data-l="操作" onclick="event.stopPropagation()">
