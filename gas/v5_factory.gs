@@ -360,6 +360,36 @@ function fxCreatorName_() {
   return '報價系統';
 }
 
+// 2026-12-08 併入廠務 階段0：報價單備註整段帶到廠務「訂單備註」（原本只在建單時帶、截 200 字、0 元說明列不帶，更新時也不帶）
+//   廠務訂單備註＝同仁自己寫的＋【報價單備註】…【報價單備註結束】這一段；每次推單只換這一段，同仁寫的不動。
+//   這一段＝報價單備註（全文）＋金額 0 元的說明列（例：附南坡萬提袋+品飲小卡*200）。廠務匯入的報價單（備註開頭「由廠務訂單」）不回送備註。
+var FX_QNOTE_BEGIN = '【報價單備註】', FX_QNOTE_END = '【報價單備註結束】';
+function fxQuoteNoteSection_(quote) {
+  var parts = [], one = function (s) { return String(s == null ? '' : s).replace(/\s*[\r\n]+\s*/g, '；').replace(/；+/g, '；').replace(/^；|；$/g, '').trim(); };
+  var rm = one(quote && quote.remark);
+  if (rm && rm.indexOf('由廠務訂單') !== 0) parts.push(rm);
+  ((quote && quote.items) || []).forEach(function (it) {
+    if (String(it.itemType) !== 'extra') return;
+    var nm = one(it.name); if (!nm) return;
+    var amt = Number(it.subtotal !== '' && it.subtotal != null ? it.subtotal : it.unitPrice) || 0;
+    if (amt !== 0 || parts.indexOf(nm) >= 0) return;
+    parts.push(nm);
+  });
+  return parts.length ? FX_QNOTE_BEGIN + parts.join('；') + FX_QNOTE_END : '';
+}
+function fxNoteSectionOf_(note) {
+  var s = String(note || ''), a = s.indexOf(FX_QNOTE_BEGIN); if (a < 0) return '';
+  var b = s.indexOf(FX_QNOTE_END, a); return b < 0 ? s.slice(a) + FX_QNOTE_END : s.slice(a, b + FX_QNOTE_END.length);
+}
+// 換掉備註裡的【報價單備註】段（沒有就接在最後）；section 空＝拿掉這一段
+function fxNoteWithQuote_(note, section) {
+  var s = String(note || ''), a = s.indexOf(FX_QNOTE_BEGIN);
+  if (a >= 0) { var b = s.indexOf(FX_QNOTE_END, a); s = s.slice(0, a) + (b < 0 ? '' : s.slice(b + FX_QNOTE_END.length)); }
+  s = s.replace(/｜{2,}/g, '｜').replace(/^[｜\s]+|[｜\s]+$/g, '');
+  if (!section) return s;
+  return s ? s + '｜' + section : section;
+}
+
 function fxBuildOrderPayload_(quote, os, map) {
   var items = (quote.items || []).filter(function (it) { return String(it.itemType) === 'bottle' && String(it.name || '').trim(); })
     .map(function (it) {
@@ -390,7 +420,7 @@ function fxBuildOrderPayload_(quote, os, map) {
     total: Math.max(0, gt - ship), balance: balance, depositStatus: depositStatus,
     pm: quote.handler || '', lot: lot,
     orderCreator: fxCreatorName_() + '(' + quote.quoteNo + ')',
-    orderNote: ('報價單 ' + quote.quoteNo + taxNote + (quote.remark ? '｜' + String(quote.remark).slice(0, 200) : '')),
+    orderNote: fxNoteWithQuote_('報價單 ' + quote.quoteNo + taxNote, fxQuoteNoteSection_(quote)),
     // 金流九欄（報價系統為主）
     depositAmount: dep, depositDueDate: '', depositPaidDate: (os && os.deposit_date) || '',
     finalAmount: fin, finalDueDate: (os && os.final_date_est) || '', finalPaidDate: (os && os.final_date) || '',
@@ -424,14 +454,21 @@ function fxMl_(v) {
   if (/(公升|公斤|升|l\b|l$|ℓ)/i.test(s)) return String(Math.round(n * 1000));
   return String(Math.round(n));
 }
-function fxMergeUpdatePayload_(p, cur) {
+function fxMergeUpdatePayload_(p, cur, quote) {
   var out = {}; Object.keys(p).forEach(function (k) { out[k] = p[k]; });
   var notes = [], conflicts = [];
   var blank = function (v) { return v === '' || v == null; };
   var keep = function (k) { if (!blank(cur[k])) out[k] = cur[k]; };   // 廠務有值就用廠務的
   out.client = cur.client || p.client;
   out.orderType = cur.orderType || p.orderType;
-  keep('pm'); keep('lot'); keep('orderNote'); keep('shipMethod'); keep('recvName'); keep('recvPhone'); keep('recvAddr'); keep('taxId');
+  keep('pm'); keep('lot');
+  // 2026-12-08 階段0：訂單備註＝廠務現有的（同仁寫的）＋換上這次的【報價單備註】段；舊版建單時接在後面的「｜備註前 200 字」一併拿掉，免得重複
+  if (blank(cur.orderNote)) out.orderNote = p.orderNote;
+  else {
+    var curNote = String(cur.orderNote);
+    if (quote && String(quote.remark || '').trim()) curNote = curNote.split('｜' + String(quote.remark).slice(0, 200)).join('');
+    out.orderNote = fxNoteWithQuote_(curNote, fxNoteSectionOf_(p.orderNote));
+  } keep('shipMethod'); keep('recvName'); keep('recvPhone'); keep('recvAddr'); keep('taxId');
   if (!blank(cur.orderCreator)) out.orderCreator = cur.orderCreator;
   out.invoiceSent = cur.invoiceSent ? 'true' : 'false';
   out.invoiceLast5 = !blank(p.invoiceLast5) ? p.invoiceLast5 : (cur.invoiceLast5 || '');
@@ -557,7 +594,7 @@ function handleFactoryPushOrder_(params) {
     //   （extCreateOrder 是用對應報價單號找單的；拿新單號去推會找不到、另建一張重複的）
     var viaOld = (curQ && curQ !== String(quoteNo) && link && String(link.replaced_from || '').trim() === curQ) ? curQ : '';
     if (curQ && curQ !== String(quoteNo) && !viaOld) return { ok: false, error: '廠務訂單 ' + curOrder.orderNo + ' 已對應到另一張報價單 ' + curQ };
-    var mg = fxMergeUpdatePayload_(payload, curOrder);
+    var mg = fxMergeUpdatePayload_(payload, curOrder, quote);
     if (mg.conflicts.length) return { ok: false, code: 'CONFLICT', conflicts: mg.conflicts, factory_order_no: String(curOrder.orderNo),
       error: '廠務那邊已經有進度，這次更新會對不上：\n' + mg.conflicts.join('\n') + '\n請先跟同仁確認，到廠務系統手動調整。' };
     payload = mg.payload; notes = mg.notes;
