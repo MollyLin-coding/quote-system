@@ -89,8 +89,11 @@ function buildOrders(qs, cq, os){
   });
   ((cq&&cq.quotes)||[]).forEach(q=>{
     const tot=parseJsonSafe(q.totals_json,{}).total||0;
+    const cj=parseJsonSafe(q.client_json,{});
+    if(cj.quote_only) return;   // 2026-12-08 自訂單的純報價也不列入訂單追蹤／月報表
     list.push({ no:q.quote_no, client:(q.client||'—')+(q.tag?('｜'+q.tag):''), type:'自訂', typeKey:'custom',
-      total:tot, quoteDate:q.quote_date||'', expiry:q.expiry||'', st:stMap[q.quote_no]||null, src:'custom', raw:q });
+      total:tot, quoteDate:q.quote_date||'', expiry:q.expiry||'', st:stMap[q.quote_no]||null, src:'custom', raw:q,
+      payDetail:cj.pay_detail||'' });   // 2026-12-08 自訂單的付款條款（訂金／尾款金額以條款為準）
   });
   list.sort((a,b)=> (b.quoteDate||'').localeCompare(a.quoteDate||'') || (b.no||'').localeCompare(a.no||''));
   return list;
