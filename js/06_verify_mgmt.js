@@ -490,7 +490,8 @@ async function saveCustomToBackend(){
     if(!d.ok){ toast(d.error||'儲存失敗','err'); return; }
     const saved=d.quote||q;
     if(saved.quote_no) document.getElementById('c-no').value=saved.quote_no;
-    toast('已儲存到後台：'+(saved.quote_no||''),'ok');
+    { const _qo=!!parseJsonSafe(saved.client_json,{}).quote_only;
+      toast('已儲存：'+(saved.quote_no||'')+(_qo?'（純報價單：不會出現在訂單追蹤，報價紀錄會標「純報價」）':(wasQo?'（已轉回正式單：訂單追蹤會看到這張）':'')),'ok'); }
     FORM_DIRTY=false;
     if(typeof cxAfterSave==='function'){ try{ await cxAfterSave(saved, {wasNew, wasQo}); }catch(e){} }
     CX_EDITING=saved.quote_no||CX_EDITING;
@@ -513,7 +514,8 @@ async function loadMyCustomQuotes(){
     box.innerHTML=`<div class="tbl-scroll"><table class="rec-table mcard"><thead><tr><th>單號 / 案名</th><th>客戶</th><th style="text-align:right">總計</th><th>更新</th><th>操作</th></tr></thead><tbody>`+
       qs.map(q=>{
         const tot=parseJsonSafe(q.totals_json,{}).total||0;
-        return `<tr><td><b>${escHtml(q.quote_no||'—')}</b><br><span style="color:#6B6B63;font-size:11.5px">${escHtml(q.tag||'')}</span></td>
+        const qoB=parseJsonSafe(q.client_json,{}).quote_only?' <span class="rec-badge qo">純報價</span>':'';   // 2026-12-08 自訂單備份清單也標純報價
+        return `<tr><td><b>${escHtml(q.quote_no||'—')}</b>${qoB}<br><span style="color:#6B6B63;font-size:11.5px">${escHtml(q.tag||'')}</span></td>
         <td>${escHtml(q.client||'—')}</td><td style="text-align:right;font-weight:600">${money(tot)}</td>
         <td>${(q.updated_at||'').slice(0,10)}</td>
         <td class="rec-actions"><button class="rec-act-btn" data-no="${escAttr(q.quote_no||'')}" onclick="recPreviewCustom(this.dataset.no,'custom')">預覽</button>
