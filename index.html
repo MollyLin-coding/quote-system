@@ -652,6 +652,37 @@
       </div>
     </div>
 
+    <div class="card" style="margin-bottom:16px" id="c-order-card">
+      <div class="ch"><i class="ti ti-truck-delivery"></i><span>訂單設定</span><span class="ch-opt">純報價・預計出貨日・改版取代舊單・訂單追蹤進度</span></div>
+      <div class="cb">
+        <div class="fg fg3">
+          <div class="fl"><label>預計出貨日 <span class="opt">選填</span></label><input class="fi" type="date" id="c-shipdate" oninput="FORM_DIRTY=true">
+            <label class="qf-chk"><input type="checkbox" id="c-shipdate-show" checked onchange="FORM_DIRTY=true"> 印在報價單上</label></div>
+        </div>
+        <div style="margin-top:16px;padding:10px 12px;background:#FAF9F5;border:1px dashed var(--bd);border-radius:8px">
+          <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-weight:600;font-size:13px;line-height:1.5"><input type="checkbox" id="c-quoteonly" style="width:auto;margin:3px 0 0" onchange="onCxQuoteOnlyChange()"> <span title="只是報價、還不是訂單：不會出現在「訂單追蹤」與月報表，也不建行事曆出貨提醒。成交時，開啟這張單把勾取消再存檔，就會變回正式單">純報價單<span style="color:var(--hint);font-weight:400">（還不是訂單，不進訂單追蹤；成交時取消勾選再存檔）</span></span></label>
+        </div>
+        <div id="c-replace-block" data-owner-only style="margin-top:10px;padding:10px 12px;background:#FAF9F5;border:1px dashed var(--bd);border-radius:8px">
+          <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-weight:600;font-size:13px;line-height:1.5"><input type="checkbox" id="c-replace" style="width:auto;margin:3px 0 0" onchange="cxReplaceChange(true)"> <span title="同一筆生意重開一張時勾：舊單作廢，訂單追蹤的收款／出貨日／進度、廠務連結都搬到這張，不會變成兩筆訂單。存檔後會先列出要搬什麼給妳確認。舊單是自訂單的話會從自訂單清單移除（內容留在異動紀錄）">這張是改版：存檔後取代舊單<span style="color:var(--hint);font-weight:400">（舊單作廢，進度與廠務連結搬到這張；舊單可以是標準單或自訂單）</span></span></label>
+          <div id="c-replace-row" style="display:none;margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
+            <label for="c-replace-no" style="font-size:12px;font-weight:600">舊單單號</label>
+            <input class="fi" id="c-replace-no" list="c-replace-list" placeholder="例：20261027-01" style="max-width:170px" oninput="cxReplaceChange(false)" autocomplete="off">
+            <datalist id="c-replace-list"></datalist>
+            <span id="c-replace-info" style="font-size:12px;color:var(--hint)"></span>
+          </div>
+        </div>
+        <div id="c-ordprog-block" style="margin-top:16px">
+          <div class="sub-label">訂單追蹤進度 <span class="ln"></span> <span style="font-style:italic;color:var(--bd);font-weight:400">選填，存檔時一起建立</span></div>
+          <div class="fg fg2">
+            <div class="fl"><label>訂金日期 <span class="opt">選填，已收訂金才填</span></label><input class="fi" type="date" id="c-ord-depdate"></div>
+            <div class="fl"><label>客戶批號 <span class="opt">選填</span></label><input class="fi" id="c-ord-lot" placeholder="客戶自己的批號／貨號"></div>
+          </div>
+          <div class="fl" style="margin-top:8px"><label>訂單備註 <span class="opt">選填</span></label><input class="fi" id="c-ord-note" placeholder="給「訂單追蹤」看的補充說明"></div>
+          <div style="font-size:11.5px;color:var(--hint);margin-top:4px">三格都留空（也沒填預計出貨日）就不會建立進度；只在新增自訂單時顯示。自訂單存檔後一定會出現在「訂單追蹤」（勾純報價除外）。</div>
+        </div>
+      </div>
+    </div>
+
     <div class="card" style="margin-bottom:16px">
       <div class="ch"><i class="ti ti-table"></i><span>品項表格</span><span class="ch-opt">欄位標題可自行修改・支援手動小計 / 免費劃線 / 備註</span></div>
       <div class="cb">
@@ -670,6 +701,15 @@
       </div>
     </div>
 
+    <div class="card" style="margin-bottom:16px">
+      <div class="ch"><i class="ti ti-receipt"></i><span>額外費用</span><span class="ch-opt">選填・檢驗費、條碼費等；折抵填負數・一併計稅</span></div>
+      <div class="cb">
+        <div id="c-ext-rows"></div>
+        <button class="btn btn-g" onclick="addCxExt()"><i class="ti ti-plus"></i>新增額外費用</button>
+        <div style="font-size:11.5px;color:var(--hint);margin-top:6px">會印在品項表最後、併入合計計稅；付款條件的訂金比例只算上面的品項，正數費用 100% 併入訂金，負數折抵從尾款扣。</div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="ch"><i class="ti ti-calculator"></i><span>金額試算</span></div>
       <div class="cb">
@@ -680,6 +720,37 @@
         </div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="ch"><i class="ti ti-cash"></i><span>付款條件</span><span class="ch-opt">印在報價單條款裡；訂單追蹤會讀這裡的訂金／尾款金額</span></div>
+      <div class="cb">
+        <div class="fg fg3" style="margin-bottom:12px">
+          <div class="fl"><label>付款方式</label>
+            <select class="fi" id="cx-pay-mode" onchange="cxPayTouch();cxPayModeSync()">
+              <option value="ratio">比例訂金＋尾款</option>
+              <option value="text">自訂文字</option>
+              <option value="hide">不顯示此欄位</option>
+            </select></div>
+        </div>
+        <div id="cx-pay-ratio">
+          <div class="fg fg3" style="margin-bottom:14px">
+            <div class="fl"><label>訂金比例 <span class="opt">只算品項金額</span></label>
+              <div style="display:flex;align-items:center;gap:7px"><input class="fi" type="number" id="cx-pct" value="50" min="0" max="100" style="width:70px" oninput="cxPayTouch()"><span style="color:var(--hint);font-size:13px">%</span></div></div>
+            <div class="pc"><div class="pl">訂金金額</div><div class="pv" id="cx-dep-amt">$0</div></div>
+            <div class="pc"><div class="pl">尾款金額</div><div class="pv" id="cx-bal-amt">$0</div></div>
+          </div>
+          <div class="fg fg3" style="margin-bottom:14px">
+            <div class="fl"><label>製造前幾日內付訂金</label><input class="fi" id="cx-d1" type="number" value="15" min="0" oninput="cxPayTouch()"></div>
+            <div class="fl"><label>到貨後幾日內驗收</label><input class="fi" id="cx-vd" type="number" value="3" min="0" oninput="cxPayTouch()"></div>
+            <div class="fl"><label>驗收後幾日內付尾款</label><input class="fi" id="cx-fd" type="number" value="7" min="0" oninput="cxPayTouch()"></div>
+          </div>
+          <div class="fl"><label>付款條件備註 <span class="opt">選填</span></label><input class="fi" id="cx-pnote" placeholder="請輸入備註說明（選填）" oninput="cxPayTouch()"></div>
+        </div>
+        <div id="cx-pay-text" style="display:none"><div class="fl"><label>條款文字</label><textarea class="fi" id="cx-pay-txt" rows="3" placeholder="例：簽約後付 30% 訂金，其餘出貨前結清" oninput="cxPayTouch()"></textarea></div>
+          <div style="font-size:11.5px;color:var(--hint);margin-top:4px">自訂文字讀不出金額，訂單追蹤的訂金／尾款需自行填寫。</div></div>
+      </div>
+    </div>
+
 
   </div>
 
@@ -1430,11 +1501,11 @@
 <script src="js/00_utils.js?v=20261126b"></script>
 <script src="js/01_quote_form.js?v=20261204a"></script>
 <script src="js/01b_quote_preview.js?v=20261204a"></script>
-<script src="js/02_core_api.js?v=20261204a"></script>
-<script src="js/03_quote_custom.js?v=20261202a"></script>
+<script src="js/02_core_api.js?v=20261208a"></script>
+<script src="js/03_quote_custom.js?v=20261208a"></script>
 <script src="js/04_company.js?v=20261021d"></script>
-<script src="js/05_orders.js?v=20261203b"></script>
-<script src="js/06_verify_mgmt.js?v=20261202g"></script>
+<script src="js/05_orders.js?v=20261208a"></script>
+<script src="js/06_verify_mgmt.js?v=20261208a"></script>
 <script src="js/07_calendar.js?v=20261021d"></script>
 <script src="js/08_ownbrand.js?v=20261202a"></script>
 <script src="js/09_verify_form.js?v=20261201a"></script>
@@ -1446,6 +1517,7 @@
 <script src="js/15_pricesheet.js?v=20261204c"></script>
 <script src="js/16_multi_ship.js?v=20261202b"></script>
 <script src="js/17_quote_ux.js?v=20261202g"></script>
+<script src="js/18_custom_ext.js?v=20261208a"></script>
 <script src="js/99_boot.js?v=20261021d"></script>
 </body>
 </html>
