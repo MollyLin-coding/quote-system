@@ -57,6 +57,7 @@ function resetCustom(skipConfirm){
   }
   document.getElementById('c-rows').innerHTML = '';
   customItems = [];
+  if(typeof cxReset==='function') cxReset();   // 2026-12-08 純報價／額外費用／付款條件／出貨日／訂單進度／取代舊單 一併清掉
   ['c-tag','c-cli','c-con','c-no','c-dt','c-ex','c-tax','c-inv','c-ph','c-ad','c-shipcon','c-shipph','c-shipad'].forEach(id=>{
     const el = document.getElementById(id); if(el) el.value = '';
   });
@@ -96,6 +97,9 @@ function calcCustom(){
     row.classList.toggle('free', free);
     if(!free) itemsSum += sub;
   });
+  // 2026-12-08 額外費用（可負數）一併計稅；品項小計另存 CX_WINE 給付款條件算訂金用
+  CX_WINE = itemsSum;
+  if(typeof cxExtList==='function') itemsSum += cxExtList().reduce((a,e)=>a+e.a,0);
   const mode = document.getElementById('c-taxmode').value;
   const rate = (parseFloat(document.getElementById('c-taxrate').value)||0)/100;
   let tax = 0, total = 0, net = itemsSum;
@@ -111,6 +115,7 @@ function calcCustom(){
   document.getElementById('c-t-sub').textContent = '$'+Math.round(net).toLocaleString();
   document.getElementById('c-t-tax').textContent = '$'+tax.toLocaleString();
   document.getElementById('c-t-tot').textContent = '$'+Math.round(total).toLocaleString();
+  if(typeof cxPayCalc==='function') cxPayCalc();
 }
 
 function parseMoney(s){ return parseFloat(String(s).replace(/[^0-9.\-]/g,''))||0; }
@@ -174,6 +179,7 @@ function buildCustomDocParts(){
     </tr>`);
   });
 
+  if(typeof cxDocExtRows==='function') cxDocExtRows(GREY, GREY2, INK, LINE, GOLD).forEach(r=>rows.push(r));   // 2026-12-08 額外費用列
   const itemsSum = parseMoney(document.getElementById('c-t-sub').textContent);
   const taxAmt = parseMoney(document.getElementById('c-t-tax').textContent);
   const grand = parseMoney(document.getElementById('c-t-tot').textContent);
@@ -215,6 +221,7 @@ function buildCustomDocParts(){
       <div style="font-size:11.5px;color:${GREY2};line-height:1.9">單號：<span style="color:${INK};font-weight:600">${no}</span></div>
       <div style="font-size:11.5px;color:${GREY2};line-height:1.9">報價日：<span style="color:${INK}">${dt}</span></div>
       <div style="font-size:11.5px;color:${GOLD};font-weight:700">有效至：${ex}</div>
+      ${(typeof cxDocShipLine==='function')?cxDocShipLine(GREY2, INK):''}
     </div>
   </div>`;
 
@@ -244,7 +251,7 @@ function buildCustomDocParts(){
   /* 固定三行條款（僅最後一頁） */
   const terms = `
   <div style="margin-top:20px;padding-top:14px;border-top:1px solid ${BORDER};font-size:11.5px;color:${GREY};line-height:1.7">
-    <p style="margin:0">以下客戶簡稱甲方，凱文南坡萬實業社簡稱乙方。雙方確認此報價單內容無誤並於雙方各執一份，以維雙方權利。</p>
+    ${(typeof cxDocPayHtml==='function')?cxDocPayHtml(GREY):''}<p style="margin:0">以下客戶簡稱甲方，凱文南坡萬實業社簡稱乙方。雙方確認此報價單內容無誤並於雙方各執一份，以維雙方權利。</p>
     <p style="margin:6px 0 0">匯款資訊：陽信銀行中興分行 (108)　02142-00230-91　凱文南坡萬實業社</p>
     <p style="margin:4px 0 0">匯款完成後，敬請提供轉帳截圖或帳號後五碼，以便核對入帳，謝謝。</p>
   </div>`;
