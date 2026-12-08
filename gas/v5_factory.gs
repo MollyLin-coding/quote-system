@@ -362,12 +362,15 @@ function fxCreatorName_() {
 
 // 2026-12-08 併入廠務 階段0：報價單備註整段帶到廠務「訂單備註」（原本只在建單時帶、截 200 字、0 元說明列不帶，更新時也不帶）
 //   廠務訂單備註＝同仁自己寫的＋【報價單備註】…【報價單備註結束】這一段；每次推單只換這一段，同仁寫的不動。
-//   這一段＝報價單備註（全文）＋金額 0 元的說明列（例：附南坡萬提袋+品飲小卡*200）。廠務匯入的報價單（備註開頭「由廠務訂單」）不回送備註。
+//   這一段＝報價單備註（全文）＋金額 0 元的說明列（例：附南坡萬提袋+品飲小卡*200）。廠務匯入的報價單，備註第一行「由廠務訂單…」是系統自動寫的，不回送。
 var FX_QNOTE_BEGIN = '【報價單備註】', FX_QNOTE_END = '【報價單備註結束】';
 function fxQuoteNoteSection_(quote) {
   var parts = [], one = function (s) { return String(s == null ? '' : s).replace(/\s*[\r\n]+\s*/g, '；').replace(/；+/g, '；').replace(/^；|；$/g, '').trim(); };
-  var rm = one(quote && quote.remark);
-  if (rm && rm.indexOf('由廠務訂單') !== 0) parts.push(rm);
+  // 廠務匯入的單：第一行是系統自動寫的「由廠務訂單…自動帶入…」，不回送；第二行起是同仁自己補的，照帶（例：日光 20261021-01「寄售第一單」）
+  var raw = String((quote && quote.remark) || '');
+  if (raw.replace(/^\s+/, '').indexOf('由廠務訂單') === 0) raw = raw.replace(/^\s+/, '').split(/\r?\n/).slice(1).join('\n');
+  var rm = one(raw);
+  if (rm) parts.push(rm);
   ((quote && quote.items) || []).forEach(function (it) {
     if (String(it.itemType) !== 'extra') return;
     var nm = one(it.name); if (!nm) return;
