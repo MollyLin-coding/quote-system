@@ -32,6 +32,7 @@ check('N4 不截 200 字', ctx.fxQuoteNoteSection_({ remark: long, items: [] }) 
 check('N5 多行備註接成一行', ctx.fxQuoteNoteSection_({ remark: '第一行\n第二行\r\n\n第三行', items: [] }) === B + '第一行；第二行；第三行' + E);
 check('N6 沒備註也沒 0 元列 → 沒這一段', ctx.fxQuoteNoteSection_({ remark: '', items: [{ itemType: 'extra', name: '運費', subtotal: 150 }] }) === '');
 check('N7 廠務匯入的單（備註「由廠務訂單…」）不回送', ctx.fxQuoteNoteSection_({ remark: '由廠務訂單 261001-001 自動帶入（Kevin）；單價…', items: [] }) === '');
+check('N7b 廠務匯入的單：第二行起同仁補的照帶（日光 20261021-01）', ctx.fxQuoteNoteSection_({ remark: '由廠務訂單 261021-001 自動帶入（Molly）；單價已補正為舊牌價 7 折\n寄售第一單', items: [] }) === B + '寄售第一單' + E);
 check('N8 享天地：酒水20L*6', ctx.fxQuoteNoteSection_({ remark: '', items: [{ itemType: 'extra', name: '酒水20L*6', unitPrice: 0, subtotal: '' }] }) === B + '酒水20L*6' + E);
 check('N9 同字重複只留一條', ctx.fxQuoteNoteSection_({ remark: '附提袋', items: [{ itemType: 'extra', name: '附提袋', subtotal: 0 }] }) === B + '附提袋' + E);
 
