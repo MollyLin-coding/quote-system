@@ -220,9 +220,9 @@ async function syncCustomerRecipe(){
   try{
     const d=await apiCall({ action:'syncCustomerProducts', token:AUTH_TOKEN, company_id:cid });
     if(d && d.ok===false) throw new Error(d.error||'同步失敗');
-    const s=(d&&d.summary)||d||{};
-    const added=s.added||0, updated=s.updated||0, un=Array.isArray(s.unmatched)?s.unmatched:[];
-    toast(`酒譜同步完成：更新 ${updated} 筆、新增 ${added} 筆`+(un.length?`、${un.length} 筆待確認`:''),'ok');
+    /* 2026-12-09 階段 1b：價目改由廠務主檔供應（後端改成從廠務重讀一次），不再讀客戶酒譜表 */
+    const un=[];
+    toast(d&&d.skipped?'廠務主檔沒有新的修改，價目已是最新':'已從廠務主檔更新價目','ok');
     // 重新載入公司報價檔，讓最新售價可帶入
     try{ await loadCompanyData(true); SELECTED_COMPANY=companyById(cid)||SELECTED_COMPANY; }catch(e){}
     fillProductSelect('qf-product', cid);
@@ -230,13 +230,13 @@ async function syncCustomerRecipe(){
       note.innerHTML = un.length
         ? `<div class="moq-warn">⚠ 有 ${un.length} 筆酒譜品項與系統既有品項對不上、未自動更新，請確認品名／容量：<br>`+
           un.map(u=>escHtml(typeof u==='string'?u:(u.name||u['品名']||u.reason||JSON.stringify(u)))).join('、')+`</div>`
-        : `<span class="qf-chip ok">✓ 全部品項比對成功，無待確認項目</span>`;
+        : `<span class="qf-chip ok">✓ 已是廠務主檔的最新價目</span>`;
     }
   }catch(e){
     toast(e.message||'酒譜同步失敗（此公司可能尚未設定酒譜表）','err');
     if(note) note.innerHTML=`<div class="moq-warn">⚠ ${escHtml(e.message||'同步失敗，請確認此公司是否已設定酒譜試算表')}</div>`;
   }finally{
-    if(btn){ btn.disabled=false; btn.innerHTML=_restore||'<i class="ti ti-refresh"></i> 同步最新酒譜'; }
+    if(btn){ btn.disabled=false; btn.innerHTML=_restore||'<i class="ti ti-refresh"></i> 從廠務更新價目'; }
   }
 }
 function renderRuleChips(){

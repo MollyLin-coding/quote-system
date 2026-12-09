@@ -55,8 +55,11 @@ function cusBuild(qs, cq, os, gv, lf, gc){
   const stMap={}; ((os&&os.orders)||[]).forEach(o=>{ stMap[String(o.quote_no)]=o; });
   const map={};                                   // key -> 客戶
   const noOwner={};                               // 單號 -> 客戶 key（給驗收資料反查）
+  /* 2026-12-09 階段 1b：客戶主檔改由廠務供應，舊寫法（廠務 name_alias，例：享天地有限公司→KKBar）歸到同一個客戶 */
+  const ALI={};
+  ((gc&&gc.aliases)||[]).forEach(a=>{ const m=((gc&&gc.customers)||[]).find(x=>String(x.customer_id)===String(a.customer_id)); if(m) ALI[cusKey(a.alias)]=cusKey(m.name); });
   const get=(name)=>{
-    const k=cusKey(name);
+    const k0=cusKey(name), k=ALI[k0]||k0;
     if(!map[k]) map[k]={ key:k, name:String(name||'').trim()||'（未填客戶）', quotes:[], reports:[], forms:[] };
     return map[k];
   };
@@ -213,7 +216,7 @@ function renderCustomers(){
         <td data-l="最後往來" style="text-align:center;white-space:nowrap">${escHtml(c.lastDate||'—')}<span style="font-size:10.5px;color:#A8A69C">　${ago}</span></td>
         <td class="rec-actions" data-l="操作" onclick="event.stopPropagation()">
           <button class="rec-act-btn" onclick="cusOpen(decodeURIComponent('${cusEnc(c.key)}'))">${CUS_SEL===c.key?'收起':'明細'}</button>
-          <button class="rec-act-btn" onclick="openCusEdit(decodeURIComponent('${cusEnc(c.key)}'))">編輯</button>
+          <button class="rec-act-btn" onclick="cusGoFactory()">到廠務修改</button>
           <button class="rec-act-btn" onclick="cusNewQuote(decodeURIComponent('${cusEnc(c.key)}'))">開新單</button>
         </td>
       </tr>`;
@@ -317,7 +320,7 @@ function renderCusDetail(){
   el.innerHTML=`<div class="card cus-detail">
     <div class="ch"><i class="ti ti-user"></i><span>${escHtml(c.name)}</span>${cusTagsHtml(c)}
       <span class="ch-opt">
-        <button class="rec-act-btn" onclick="openCusEdit(decodeURIComponent('${cusEnc(c.key)}'))"><i class="ti ti-edit"></i> ${c.master?'編輯客戶資料':'建立客戶主檔'}</button>
+        <button class="rec-act-btn" onclick="cusGoFactory()"><i class="ti ti-external-link"></i> 到廠務修改客戶資料</button>
         <button class="rec-act-btn" onclick="cusNewQuote(decodeURIComponent('${cusEnc(c.key)}'))"><i class="ti ti-file-plus"></i> 用這客戶開新報價單</button>
         <button class="rec-act-btn" onclick="cusCloseDetail()">收起</button>
       </span></div>
@@ -396,7 +399,14 @@ function cusTagsHtml(c){
 function cusMasterById(id){ return CUS_MASTER.find(m=>String(m.customer_id)===String(id))||null; }
 
 /* key 可以是客戶管理清單的 key（帶主檔或只有報價單資料），空字串＝開新客戶 */
-function openCusEdit(key){
+/* 2026-12-09 階段 1b（Molly）：客戶資料只在廠務系統「客戶與價目」頁修改，這裡只能看 */
+const CUS_FACTORY_URL='https://mollylin-coding.github.io/recipe/';
+function cusGoFactory(){
+  toast('客戶資料改到廠務系統「客戶與價目」頁修改，每小時自動同步過來','ok');
+  try{ window.open(CUS_FACTORY_URL,'_blank','noopener'); }catch(e){}
+}
+function openCusEdit(key){ cusGoFactory(); }
+function openCusEditOld_(key){
   const c=key?cusFind(key):null;
   const m=(c&&c.master)||null;
   const g=id=>document.getElementById(id);
@@ -461,7 +471,8 @@ async function deleteCusEdit(){
   }catch(e){ toast(e.message||'停用失敗','err'); }
 }
 /* 一鍵把既有報價單的客戶匯進主檔（後端只補主檔還沒有的，不覆蓋） */
-async function cusSeedFromQuotes(){
+async function cusSeedFromQuotes(){ cusGoFactory(); }
+async function cusSeedFromQuotesOld_(){
   if(!AUTH_TOKEN){ showLogin(); return; }
   const n=(CUS_DATA||[]).filter(c=>!c.master).length;
   if(!confirm('要把既有報價單裡的客戶匯進客戶主檔嗎？\n預計新增 '+n+' 位（已經在主檔裡的完全不動）。')) return;
@@ -616,6 +627,7 @@ function cusDiffAgainstMaster(quote){
   return { master:m, name:nm, diffs:diffs };
 }
 function cusSyncPrompt(quote){
+  return;   // 2026-12-09 階段 1b：客戶主檔以廠務為準，存單後不再問要不要改主檔
   if(!AUTH_TOKEN) return;
   const r=cusDiffAgainstMaster(quote);
   if(!r) return;

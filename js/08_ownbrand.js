@@ -830,7 +830,7 @@ async function saveConsignCustomerForm(){
     if(!d.ok) throw new Error(d.error||'儲存失敗');
     // 2026-09-23：對應廠務經銷商存進 factory_map（失敗只提示，客戶本身已存好）
     try{ await csFxSaveDealerMap(id); }catch(e){ toast('客戶已存，但廠務對應沒存成功：'+(e.message||''),'err'); }
-    toast('已儲存客戶','ok');
+    toast(d.notice?('已儲存；'+d.notice):'已儲存客戶', d.notice?'err':'ok');   // 2026-12-09 階段 1b：折扣等以廠務為準
     await loadConsignCustomers(true);
     document.getElementById('cs-customer').value=id; CS_CUR=id;
     closeConsignCustomerEdit(); onSelectConsignCustomer();
