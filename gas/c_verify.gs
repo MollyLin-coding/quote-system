@@ -165,6 +165,8 @@ function verifyAppendRecord_(rec) {
 function handleSubmitVerification_(params) {
   var no = verifyClean_(params.no, 40);
   if (!no) return { ok: false, error: '缺少單號' };
+  // 複檢 #2-7：新單必須帶正確的驗證碼才能回報（舊單不驗，紙本 QR 照樣能用）
+  if (!verifyKeyOk_(no, params && params.k)) return { ok: false, error: '這個連結不正確或已失效，請用驗收單上的 QR 重新掃描' };
   var q = verifyFindQuoteRow_(no);
   if (!q) return { ok: false, error: '查無此單號' };
 
@@ -301,7 +303,8 @@ function renderVerifyPage_(params) {
   var no = verifyClean_((params && params.no) || '', 40);
   var lot = verifyClean_((params && params.lot) || '', 40);
   var data = { no: no, lot: lot, client: '', items: [], valid: false };
-  if (no) {
+  // 複檢 #2-1：新單沒帶正確驗證碼就當作查無此單（不透露這個單號存不存在）
+  if (no && verifyKeyOk_(no, (params && params.k))) {
     var q = verifyFindQuoteRow_(no);
     if (q) { data.valid = true; data.client = String(q.client || ''); data.items = verifyGetItemNames_(no); }
   }
@@ -309,6 +312,51 @@ function renderVerifyPage_(params) {
   out.setTitle('客戶驗收回報');
   out.addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
   return out;
+}
+
+/* ===================================================================
+   2026-08-13 複檢 #2-1／#2-7：驗收回報頁的存取驗證碼
+   問題：驗收單 QR 的網址就是 API 網址，單號是 YYYYMMDD-NN 這種可以逐號猜的格式，
+   任何拿到任一張驗收單的人，把單號改一改就能看到別家客戶的公司名稱與訂購酒款，
+   也能對任意單號灌假的「已驗收」或假客訴、把圖片塞進公司 Drive。
+   做法（Molly 2026-08-13 決定）：**新單才驗、舊單維持現狀** ——
+   已經印出去、送到客戶手上的紙本 QR 照樣能用，漏洞隨舊單退場自然收斂。
+   =================================================================== */
+var VERIFY_KEY_CUTOVER_ = '20260813';   // 單號日期 >= 這天才要求驗證碼
+function verifyQrSalt_() {
+  var p = PropertiesService.getScriptProperties();
+  var s = p.getProperty('VERIFY_QR_SALT');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); p.setProperty('VERIFY_QR_SALT', s); }
+  return s;
+}
+function verifySig_(no) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(no || '') + '|' + verifyQrSalt_(), Utilities.Charset.UTF_8);
+  var hex = '';
+  for (var i = 0; i < bytes.length && i < 5; i++) {
+    var b = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+/* 單號裡的日期：報價單是 20260813-01、寄售是 CS-客戶-20260813120000。
+   客戶代碼可能含數字，所以取「最後一個」20 開頭的 8 位數字才是日期。 */
+function verifyNoDate_(no) {
+  var m = String(no || '').match(/20\d{6}/g);
+  return (m && m.length) ? m[m.length - 1] : '';
+}
+function verifyKeyRequired_(no) {
+  var d = verifyNoDate_(no);
+  return !!d && d >= VERIFY_KEY_CUTOVER_;
+}
+function verifyKeyOk_(no, k) {
+  if (!verifyKeyRequired_(no)) return true;             // 舊單：維持現狀
+  return String(k || '') === verifySig_(no);
+}
+// 前端產生驗收單時取得這張單的驗證碼（需登入）
+function handleGetVerifyKey_(params) {
+  var no = verifyClean_(params && params.no, 40);
+  if (!no) return { ok: false, error: '缺少單號' };
+  return { ok: true, no: no, k: verifySig_(no), required: verifyKeyRequired_(no) };
 }
 
 function verifyEsc_(s) {

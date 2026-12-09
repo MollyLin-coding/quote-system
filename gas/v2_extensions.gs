@@ -61,13 +61,13 @@ var SHEET_QUOTE_PDFS = 'quote_pdfs';
 var QUOTE_PDF_HEADERS = ['quote_no','created_at','pdf_url','doc_url','file_name','active','note'];
 var SHEET_ORDER_SHIPMENTS = 'order_shipments';
 var ORDER_SHIP_HEADERS = ['id','quote_no','seq','ship_date_est','ship_date_actual','amount','invoice_no','invoice_last5','note','created_at','updated_at'];
-var INVOICE_IMG_ROOT = '發票照片';
 /* 2026-09-24：一張訂單可能不只開一張發票（Molly 提出）。order_status 原本的
    invoice_no/invoice_date/invoice_last5/invoice_detail/invoice_photos 維持不動、
    當作「發票①」——效期推進(effOrdStatus_)、今日待辦、月報表 CSV 全部繼續讀那幾欄，不受影響。
-   這張子表只記「發票②起」，跟 order_shipments（分批出貨子紀錄）同一套寫法。 */
+   這裡加一張 order_invoices 子表，只用來記「發票②起」，跟 order_shipments（分批出貨子紀錄）同一套寫法。 */
 var SHEET_ORDER_INVOICES = 'order_invoices';
 var ORDER_INV_HEADERS = ['id','quote_no','seq','invoice_no','invoice_date','invoice_last5','invoice_detail','photos','note','created_at','updated_at'];
+var INVOICE_IMG_ROOT = '發票照片';
 const CALENDAR_HEADERS = ['item_id','kind','date','recur_json','title','detail','category','priority','done','done_date','created_at','updated_at','time','all_day','source_quote_no','repeat_interval'];
 const CHANGELOG_HEADERS = ['ts','action','ref_no','payload_json','operator']; // operator＝2026-08-07 新增，記錄是誰做的操作
 
@@ -428,6 +428,8 @@ function orderPayFromQuote_(quoteNo, gt) {
     for (var r = 0; r < data.length; r++) {
       if (String(data[r][qi]) === String(quoteNo)) { detail = String(data[r][di] || ''); break; }
     }
+    // 2026-12-08 自訂單：付款條款存在 custom_quotes.client_json.pay_detail
+    if (!detail) { try { v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS).forEach(function (cq_) { if (String(cq_.quote_no) === String(quoteNo)) detail = String((JSON.parse(String(cq_.client_json || '{}')) || {}).pay_detail || ''); }); } catch (eCq) {} }
     if (!detail) return null;
     var s = detail.replace(/<br\s*\/?>/gi, '\n');
     s = s.replace(/\$?[\d,]+(?:\.\d+)?\s*元（未稅）／\s*(\$?[\d,]+(?:\.\d+)?)\s*元（含稅）/g, '$1 元整');   // 2026-10-01：未稅／含稅並列寫法 → 換回含稅金額再讀（同前端 ordPayFromQuote）
@@ -699,7 +701,9 @@ function handleSaveCustomQuote_(params) {
   });
 
   // 確保訂單追蹤有這張單（不覆蓋既有進度）
-  if (v2FindRow_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS, 'quote_no', quoteNo) === -1) {
+  // 2026-12-08 自訂單勾「純報價」（client_json.quote_only）不建訂單追蹤進度
+  var cjQo_ = false; try { cjQo_ = !!((JSON.parse(String(saved.client_json || '{}')) || {}).quote_only); } catch (eQo) {}
+  if (!cjQo_ && v2FindRow_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS, 'quote_no', quoteNo) === -1) {
     const osSh = v2Sheet_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS);
     const osRow = ORDER_STATUS_HEADERS.map(function (h) {
       if (h === 'quote_no') return quoteNo;
@@ -744,6 +748,12 @@ function generateV2QuoteNo_(dateStr) {
 // ===================================================================
 function handleListCustomQuotes_(params) {
   return { ok: true, quotes: v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS) };
+}
+
+/* 2026-09-02：自訂報價單也可以刪除（原本只有標準單有 deleteQuote，自訂單在報價紀錄裡刪不掉）。
+   走 v2DeleteRowWithSnapshot_＝刪之前先把整列快照寫進 change_log（誰、什麼時候、原始內容都留底）。 */
+function handleDeleteCustomQuote_(params) {
+  return v2DeleteRowWithSnapshot_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS, 'quote_no', params.quoteNo || params.quote_no, 'deleteCustomQuote', '找不到自訂報價單：');
 }
 
 // ===================================================================
@@ -1026,6 +1036,131 @@ function calWeekday_(n) {
   return map[i];
 }
 
+/* ===================================================================
+   2026-08-13 複檢建議 #1：自我檢查（唯讀）
+   這套系統最常出問題的地方是「同一條規則被抄在四個地方」（系統月曆／今日待辦／
+   Google 日曆同步／每日待辦信），改一處另外三處不會動，而且壞掉不會有人知道，
+   要等 Molly 自己撞上。這支 action 專門把「資料庫裡的真實狀態」跟「Google 日曆上
+   真正存在的事件」對一次答案，把對不上的列出來。純讀取，不新增/修改/刪除任何東西。
+   =================================================================== */
+function handleCalendarSelfCheck_(params) {
+  var cal = ensureNanpowanCalendar_();
+  var now = new Date();
+  var winStart = new Date(now.getTime() - 30 * 86400000);
+  var winEnd = new Date(now.getTime() + 150 * 86400000);
+  var issues = [];
+  var ymd = function (d) { return Utilities.formatDate(d, 'Asia/Taipei', 'yyyy-MM-dd'); };
+
+  // ---- 讀 Google 日曆上所有由本系統產生的事件（描述帶 [qs_key:]）----
+  var evs = [];
+  try { evs = cal.getEvents(winStart, winEnd); } catch (e) { evs = []; }
+  var seen = {}, keySet = {}, sigOf = {}, evCount = 0;
+  evs.forEach(function (ev) {
+    var desc = '';
+    try { desc = ev.getDescription(); } catch (e) { desc = ''; }
+    var k = calExtractKey_(desc);
+    if (!k) return;
+    evCount++;
+    keySet[k] = true;
+    var s = calRecurSigOf_(desc);
+    if (s) sigOf[k] = s;
+    var day = '';
+    try { day = ymd(ev.getStartTime()); } catch (e) { day = ''; }
+    var kk = k + '@' + day;
+    seen[kk] = (seen[kk] || 0) + 1;
+    if (seen[kk] === 2) {
+      issues.push({ level: 'high', type: '日曆重複', key: k, date: day,
+        msg: '同一件事在 ' + day + ' 有兩顆以上一模一樣的事件（' + (ev.getTitle() || '') + '）' });
+    }
+  });
+
+  // ---- 訂單追蹤 vs 日曆上的出貨提醒 ----
+  var orders = [];
+  var linkedOrder = {};   // 有連結訂單追蹤的單號（v57 起這些單的 ship- 備忘本來就刻意不同步）
+  try { orders = v2ReadAll_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS) || []; } catch (e) { orders = []; }
+  orders.forEach(function (o) { var n = String(o['quote_no'] || ''); if (n) linkedOrder[n] = true; });
+  orders.forEach(function (o) {
+    var no = String(o['quote_no'] || '');
+    if (!no) return;
+    var status = effOrdStatus_(o);
+    var est = o['ship_date_est'], actual = o['ship_date_actual'];
+    var shouldShow = !!(est && !actual && ['paid', 'closed', 'cancelled'].indexOf(status) === -1);
+    var d = calParseYmd_(est);
+    var inWin = d && d.getTime() >= winStart.getTime() && d.getTime() <= winEnd.getTime();
+    var has = !!keySet['ship:' + no];
+    if (!inWin) return;
+    if (shouldShow && !has) issues.push({ level: 'high', type: '日曆少了', key: 'ship:' + no, date: ymd(d),
+      msg: no + ' 預計 ' + ymd(d) + ' 出貨、還沒填實際出貨日，但 Google 日曆上沒有這筆出貨提醒' });
+    if (!shouldShow && has) issues.push({ level: 'high', type: '日曆多了', key: 'ship:' + no, date: ymd(d),
+      msg: no + ' 已經出貨或已結案／取消（狀態 ' + status + '），Google 日曆上卻還有出貨提醒' });
+    if (keySet['memo:ship-' + no]) issues.push({ level: 'high', type: '舊提醒殘留', key: 'memo:ship-' + no, date: ymd(d),
+      msg: no + ' 在 Google 日曆上還有一顆舊的「預計出貨日」備忘（📌），會跟 🚚 出貨提醒重複（按一次「⟳ 同步」就會清掉）' });
+  });
+
+  // ---- 行事曆備忘／重複行程 vs 日曆 ----
+  var items = [];
+  try { items = v2ReadAll_(SHEET_CALENDAR, CALENDAR_HEADERS) || []; } catch (e) { items = []; }
+  items.forEach(function (it) {
+    var id = String(it['item_id'] || '');
+    if (!id) return;
+    var kind = String(it['kind'] || '').toLowerCase();
+    var done = String(it['done'] || '').toUpperCase() === 'Y';
+    if (kind === 'memo') {
+      var d = calParseYmd_(it['date']);
+      if (!d) return;
+      /* v57 起的規則：id 是 'ship-單號' 且該單已連結訂單追蹤時，出貨提醒完全交給 🚚，
+         這筆備忘本來就刻意不會同步到 Google 日曆——不是漏掉，不能報成問題。 */
+      var _shipNo = (id.indexOf('ship-') === 0) ? id.slice(5) : null;
+      if (_shipNo && linkedOrder[_shipNo]) return;
+      var inWin = d.getTime() >= winStart.getTime() && d.getTime() <= winEnd.getTime();
+      var has = !!keySet['memo:' + id];
+      if (!inWin) {
+        if (has) issues.push({ level: 'low', type: '超出同步範圍', key: 'memo:' + id, date: ymd(d),
+          msg: '「' + (it['title'] || '') + '」的日期超出同步範圍（前 30 天～後 150 天），系統不保證會同步' });
+        return;
+      }
+      if (!done && !has) issues.push({ level: 'mid', type: '日曆少了', key: 'memo:' + id, date: ymd(d),
+        msg: '備忘「' + (it['title'] || '') + '」（' + ymd(d) + '）在系統裡看得到，Google 日曆上沒有' });
+      if (done && has) issues.push({ level: 'mid', type: '日曆多了', key: 'memo:' + id, date: ymd(d),
+        msg: '備忘「' + (it['title'] || '') + '」已經打勾完成，Google 日曆上卻還有' });
+    } else if (kind === 'recur') {
+      var rj = {};
+      try { rj = JSON.parse(it['recur_json'] || '{}') || {}; } catch (e) { rj = {}; }
+      var has2 = !!keySet['recur:' + id];
+      if (done) {
+        if (has2) issues.push({ level: 'mid', type: '日曆多了', key: 'recur:' + id, date: '',
+          msg: '重複行程「' + (it['title'] || '') + '」已標示完成，Google 日曆上卻還有整個系列' });
+        return;
+      }
+      if (!has2) {
+        issues.push({ level: 'high', type: '日曆少了', key: 'recur:' + id, date: '',
+          msg: '重複行程「' + (it['title'] || '') + '」在系統裡看得到，Google 日曆上沒有' });
+        return;
+      }
+      /* 這一項就是 2026-08-13「營業稅兩個月一次沒同步」那個 bug 的偵測器：
+         把現在的設定重算一次指紋，跟 Google 日曆上那個系列描述裡記的指紋比對，
+         不一樣＝設定改過但日曆還是舊的。 */
+      var dsr = {
+        title: '🔁 ' + (it['title'] || '重複行程'),
+        date: calRecurStart_(rj, calParseYmd_(it['date'])),
+        detail: String(it['detail'] || ''),
+        allDay: (String(it['all_day'] || '').toUpperCase() === 'Y') || !String(it['time'] || ''),
+        time: String(it['time'] || ''),
+        recurJson: rj
+      };
+      var want = calRecurSig_(dsr);
+      var got = sigOf['recur:' + id] || '';
+      if (got !== want) issues.push({ level: 'high', type: '設定沒同步', key: 'recur:' + id, date: '',
+        msg: '重複行程「' + (it['title'] || '') + '」的設定跟 Google 日曆上的不一樣（可能是改了間隔／日期／時間還沒同步）。按一次「⟳ 同步 Google 日曆」就會更新' });
+    }
+  });
+
+  var order = { high: 0, mid: 1, low: 2 };
+  issues.sort(function (a, b) { return (order[a.level] || 9) - (order[b.level] || 9); });
+  return { ok: true, checked_events: evCount, window: { from: ymd(winStart), to: ymd(winEnd) },
+           issues: issues, summary: issues.length ? ('發現 ' + issues.length + ' 項對不上') : '四邊資料都對得起來 🎉' };
+}
+
 // 前端「⟳ 同步 Google 日曆」按鈕呼叫
 function handleSyncCalendarNow_(params) {
   var r = syncGoogleCalendar_();
@@ -1089,9 +1224,11 @@ function syncGoogleCalendar_() {
   // 訂單狀態：出貨 + 報價到期
   var orders = [];
   try { orders = v2ReadAll_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS); } catch (x) {}
+  var shipOrderByNo = {};   // 2026-08-13 Molly：只要這張單有連結訂單追蹤，出貨提醒就完全交給 🚚 決定要不要顯示，不再讓 calendar_items 的「預計出貨日」另外跳一次（已出貨/已取消也不會再跳，見下方 memo 判斷）
   orders.forEach(function (o) {
     var no = String(o['quote_no'] || '');
     if (!no) return;
+    shipOrderByNo[no] = true;
     var status = effOrdStatus_(o);
     var client = clientByNo[no] || no;
     var est = o['ship_date_est'];
@@ -1114,20 +1251,36 @@ function syncGoogleCalendar_() {
     var kind = String(it['kind'] || '').toLowerCase();
     var done = String(it['done'] || '').toUpperCase() === 'Y';
     if (done) return;
+    /* 2026-09-02 Molly：分類「私人」的行程完全不推上 Google 日曆（她要把私人行程跟這套系統分開）。
+       calSyncCore_ 會把「不在 desired 裡」的同步事件刪掉，所以先前已經推上去的私人行程，
+       下一次同步就會自動從「南坡萬」日曆清掉；calendar_items 表上的原始資料不動。 */
+    if (String(it['category'] || '') === '私人') return;
     if (kind === 'memo') {
       var d = calParseYmd_(it['date']);
       var _shipNo = (id.indexOf('ship-') === 0) ? id.slice(5) : null;
-      if (d && !(_shipNo && desired['ship:' + _shipNo])) desired['memo:' + id] = { title: '📌 ' + (it['title'] || '待辦'), date: d, detail: String(it['detail'] || '') };
+      if (d && !(_shipNo && shipOrderByNo[_shipNo])) desired['memo:' + id] = { title: '📌 ' + (it['title'] || '待辦'), date: d, detail: String(it['detail'] || '') };
     } else if (kind === 'recur') {
       var rj = {};
       try { rj = JSON.parse(it['recur_json'] || '{}') || {}; } catch (x) { rj = {}; }
       desired['recur:' + id] = {
         title: '🔁 ' + (it['title'] || '重複行程'),
-        date: calParseYmd_(it['date']) || new Date(),
+        date: calRecurStart_(rj, calParseYmd_(it['date'])),
         detail: String(it['detail'] || ''),
+        allDay: (String(it['all_day'] || '').toUpperCase() === 'Y') || !String(it['time'] || ''),
+        time: String(it['time'] || ''),
         recur: true, recurJson: rj
       };
     }
+  });
+
+  // ---- 2026-08-13：把同步視窗（-400／+180 天）以外的單次事件先剔除 ----
+  //     視窗外的事件不會被 getEvents 讀到，於是每次同步都以為「還沒建過」而再建一顆，
+  //     每小時觸發器會讓它越積越多（Google 日曆上同一件事出現幾十顆），這裡先擋掉。
+  Object.keys(desired).forEach(function (k) {
+    var dd = desired[k];
+    if (dd.recur) return;
+    var tt = dd.date ? dd.date.getTime() : 0;
+    if (!tt || tt < winStart.getTime() || tt > winEnd.getTime()) delete desired[k];
   });
 
   // ---- 讀取現有帶標記事件（單次 + 重複系列）----
@@ -1172,11 +1325,22 @@ function syncGoogleCalendar_() {
     }
   });
 
-  // ---- 重複事件：不存在才建立（重複系列不做即時更新，改動請刪除重建）----
+  // ---- 重複事件：設定沒變就留著；標題／起始日／頻率／間隔／全天或時間任一改變就刪掉重建 ----
+  //     （Google 的 EventSeries 無法就地改重複規則，只能刪除重建；靠描述裡的 [qs_sig:] 指紋判斷有沒有變）
   Object.keys(desired).forEach(function (k) {
     var d = desired[k];
     if (!d.recur) return;
-    if (seriesByKey[k]) { delete seriesByKey[k]; return; }
+    var oldSeries = seriesByKey[k];
+    if (oldSeries) {
+      delete seriesByKey[k];
+      var sigNow = calRecurSig_(d);
+      var sigOld = '';
+      try { sigOld = calRecurSigOf_(oldSeries.getDescription()); } catch (x) { sigOld = ''; }
+      if (sigOld === sigNow) return;
+      try { oldSeries.deleteEventSeries(); } catch (x) {}
+      if (calCreateRecurSeries_(cal, d, k)) updated++;
+      return;
+    }
     var series = calCreateRecurSeries_(cal, d, k);
     if (series) added++;
   });
@@ -1198,8 +1362,8 @@ function calCreateRecurSeries_(cal, d, key) {
   var rj = d.recurJson || {};
   var freq = String(rj.freq || rj.type || rj.mode || rj.unit || '').toLowerCase();
   var base = d.date || new Date();
-  var rng = calTimedRange_(base);
-  var desc = calBuildDesc_(d.detail, key);
+  var rng = calRecurRange_(d);
+  var desc = calBuildDesc_(d.detail, key) + '[qs_sig:' + calRecurSig_(d) + ']';
   var recurrence = CalendarApp.newRecurrence();
   var rule;
   if (freq === 'weekly' || freq === 'week') {
@@ -1210,21 +1374,123 @@ function calCreateRecurSeries_(cal, d, key) {
   } else if (freq === 'monthly' || freq === 'month') {
     var dom = rj.day || rj.date || rj.dom || base.getDate();
     rule = recurrence.addMonthlyRule().onlyOnMonthDay(parseInt(dom, 10));
+    var miv = parseInt(rj.interval, 10) || 1;
+    if (miv > 1) rule.interval(miv);   // 每 N 個月（例：營業稅兩個月一次）
   } else if (freq === 'yearly' || freq === 'year') {
     rule = recurrence.addYearlyRule();
+    var ym = calMonthEnum_(parseInt(rj.month, 10) - 1);
+    var yd = parseInt(rj.day, 10);
+    if (ym) rule.onlyOnMonth(ym);                       // 每年固定月份
+    if (yd >= 1 && yd <= 31) rule.onlyOnMonthDay(yd);   // 每年固定日期
   } else if (freq === 'daily' || freq === 'day') {
     rule = recurrence.addDailyRule();
   } else {
     // 無法辨識頻率 → 退回單次事件
-    var nev = cal.createEvent(d.title, rng.start, rng.end, { description: desc });
+    var nev = rng.allDay
+      ? cal.createAllDayEvent(d.title, rng.start, { description: desc })
+      : cal.createEvent(d.title, rng.start, rng.end, { description: desc });
     calApplyReminders_(nev);
     return nev;
   }
-  var series = cal.createEventSeries(d.title, rng.start, rng.end, recurrence, { description: desc });
+  var series = rng.allDay
+    ? cal.createAllDayEventSeries(d.title, rng.start, recurrence, { description: desc })
+    : cal.createEventSeries(d.title, rng.start, rng.end, recurrence, { description: desc });
   try { series.removeAllReminders(); } catch (x) {}
-  series.addPopupReminder(0);
-  series.addPopupReminder(1440);
+  if (rng.allDay) { series.addPopupReminder(540); series.addPopupReminder(1980); }   // 全天：當天 09:00 與前一天 09:00
+  else { series.addPopupReminder(0); series.addPopupReminder(1440); }
   return series;
+}
+
+/* 2026-08-13：重複行程系列的正確起始日。
+   Google 的重複規則是以「系列起始日」為錨點展開的，起始日錯了間隔就會對不上系統畫面。
+   - 每 N 個月（interval>1）：從 recur_json 的 anchorYm 那個月的指定日起算，跟前端 monthlyIntervalHit 完全一致
+   - 每月：本月的指定日   - 每年：recur_json 的 month/day   - 每週：本週的指定星期 */
+function calRecurStart_(rj, fallback) {
+  var now = new Date();
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var f = String((rj && (rj.freq || rj.type || rj.mode || rj.unit)) || '').toLowerCase();
+  if (f === 'monthly' || f === 'month') {
+    var dom = parseInt(rj.day || rj.date || rj.dom, 10);
+    if (!dom || dom < 1 || dom > 31) dom = (fallback || today).getDate();
+    var iv = parseInt(rj.interval, 10) || 1;
+    if (iv > 1 && rj.anchorYm !== undefined && rj.anchorYm !== null && rj.anchorYm !== '') {
+      var a = parseInt(rj.anchorYm, 10);
+      if (!isNaN(a)) return new Date(Math.floor(a / 12), a % 12, dom);
+    }
+    return new Date(today.getFullYear(), today.getMonth(), dom);
+  }
+  if (f === 'yearly' || f === 'year') {
+    var mo = parseInt(rj.month, 10) || ((fallback || today).getMonth() + 1);
+    var dy = parseInt(rj.day, 10) || (fallback || today).getDate();
+    return new Date(today.getFullYear(), mo - 1, dy);
+  }
+  if (f === 'weekly' || f === 'week') {
+    var wd = (rj.weekday !== undefined && rj.weekday !== null && rj.weekday !== '') ? parseInt(rj.weekday, 10)
+      : ((rj.dow !== undefined && rj.dow !== null) ? parseInt(rj.dow, 10) : today.getDay());
+    if (isNaN(wd) || wd < 0 || wd > 6) wd = today.getDay();
+    var s = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    s.setDate(s.getDate() + ((wd - s.getDay() + 7) % 7));
+    return s;
+  }
+  return fallback || today;
+}
+
+/* 重複系列的設定指紋：寫在描述的 [qs_sig:] 裡，下次同步用來判斷設定有沒有被改過 */
+function calRecurSig_(d) {
+  var rj = d.recurJson || {};
+  var dt = d.date;
+  var base = [
+    String(d.title || ''),
+    dt ? (dt.getFullYear() + '-' + (dt.getMonth() + 1) + '-' + dt.getDate()) : '',
+    String(d.detail || ''),
+    String(rj.freq || rj.type || rj.mode || rj.unit || ''),
+    String(rj.day === undefined ? '' : rj.day),
+    String(rj.month === undefined ? '' : rj.month),
+    String(rj.weekday === undefined ? '' : rj.weekday),
+    String(parseInt(rj.interval, 10) || 1),
+    String(rj.anchorYm === undefined ? '' : rj.anchorYm),
+    (d.allDay ? 'A' : 'T') + String(d.time || '')
+  ].join('|');
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, base, Utilities.Charset.UTF_8);
+  var hex = '';
+  for (var i = 0; i < bytes.length && i < 6; i++) {
+    var b = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+function calMonthEnum_(n) {
+  var mm = [CalendarApp.Month.JANUARY, CalendarApp.Month.FEBRUARY, CalendarApp.Month.MARCH,
+            CalendarApp.Month.APRIL, CalendarApp.Month.MAY, CalendarApp.Month.JUNE,
+            CalendarApp.Month.JULY, CalendarApp.Month.AUGUST, CalendarApp.Month.SEPTEMBER,
+            CalendarApp.Month.OCTOBER, CalendarApp.Month.NOVEMBER, CalendarApp.Month.DECEMBER];
+  var i = parseInt(n, 10);
+  return (i >= 0 && i <= 11) ? mm[i] : null;
+}
+function calRecurSigOf_(desc) {
+  var s = String(desc || '');
+  var i = s.indexOf('[qs_sig:');
+  if (i < 0) return '';
+  var j = s.indexOf(']', i);
+  if (j < 0) return '';
+  return s.substring(i + 8, j);
+}
+
+/* 依 all_day／time 決定事件時間：全天回 {allDay:true}；有指定時間就照 HH:MM 或 HH:MM-HH:MM */
+function calRecurRange_(d) {
+  var base = d.date || new Date();
+  var day = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  if (d.allDay) return { allDay: true, start: day, end: day };
+  var t = String(d.time || '');
+  var m1 = t.match(/(\d{1,2}):(\d{2})/);
+  if (!m1) return { allDay: false, start: calTimedRange_(day).start, end: calTimedRange_(day).end };
+  var s = new Date(day.getFullYear(), day.getMonth(), day.getDate(), parseInt(m1[1], 10), parseInt(m1[2], 10), 0);
+  var rest = t.slice(t.indexOf(m1[0]) + m1[0].length);
+  var m2 = rest.match(/(\d{1,2}):(\d{2})/);
+  var e = m2 ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), parseInt(m2[1], 10), parseInt(m2[2], 10), 0)
+             : new Date(s.getTime() + 30 * 60000);
+  if (e.getTime() <= s.getTime()) e = new Date(s.getTime() + 30 * 60000);
+  return { allDay: false, start: s, end: e };
 }
 
 
@@ -1466,34 +1732,34 @@ function handleProtectHeaders_(params) {
 
 // ---- 刪除能力：驗收紀錄／驗收單紀錄／order_shipments ----
 // 皆用 v2 系列現成的 v2Sheet_/v2FindRow_ helper；單筆 id 刪除，無多筆位移疑慮。
-function handleDeleteVerification_(params) {
-  var id = params.id;
+/* 複檢 2026-08-13 #2-8：這三支原本是直接 deleteRow、而且完全沒寫 change_log——
+   手滑刪掉一筆含照片的客訴回報，資料永久消失，連「有人刪過」都查不到。
+   對照組（deleteQuote／deleteCalendarItem／deleteCustomer）都有留快照。這裡補上。 */
+function v2DeleteRowWithSnapshot_(sheetName, headers, keyCol, id, action, notFoundMsg) {
   if (!id) throw new Error('缺少 id');
-  var rowNum = v2FindRow_(SHEET_VERIFY, VERIFY_HEADERS, '紀錄ID', id);
-  if (rowNum === -1) throw new Error('找不到驗收紀錄：' + id);
-  var sh = v2Sheet_(SHEET_VERIFY, VERIFY_HEADERS);
+  var rowNum = v2FindRow_(sheetName, headers, keyCol, id);
+  if (rowNum === -1) throw new Error(notFoundMsg + id);
+  var sh = v2Sheet_(sheetName, headers);
+  var snap = null;
+  try {
+    var vals = sh.getRange(rowNum, 1, 1, headers.length).getValues()[0];
+    snap = {};
+    headers.forEach(function (h, i) { snap[h] = (vals[i] instanceof Date) ? Utilities.formatDate(vals[i], 'Asia/Taipei', 'yyyy-MM-dd HH:mm') : vals[i]; });
+  } catch (e) { snap = null; }
   sh.deleteRow(rowNum);
+  try { logChange_(action, String(id), snap || { note: '刪除前讀不到內容' }); } catch (e) {}
   return { ok: true, id: id };
+}
+function handleDeleteVerification_(params) {
+  return v2DeleteRowWithSnapshot_(SHEET_VERIFY, VERIFY_HEADERS, '紀錄ID', params.id, 'deleteVerification', '找不到驗收紀錄：');
 }
 
 function handleDeleteVerifyForm_(params) {
-  var id = params.id;
-  if (!id) throw new Error('缺少 id');
-  var rowNum = v2FindRow_(SHEET_VERIFY_FORM, VERIFY_FORM_HEADERS, '紀錄ID', id);
-  if (rowNum === -1) throw new Error('找不到驗收單紀錄：' + id);
-  var sh = v2Sheet_(SHEET_VERIFY_FORM, VERIFY_FORM_HEADERS);
-  sh.deleteRow(rowNum);
-  return { ok: true, id: id };
+  return v2DeleteRowWithSnapshot_(SHEET_VERIFY_FORM, VERIFY_FORM_HEADERS, '紀錄ID', params.id, 'deleteVerifyForm', '找不到驗收單紀錄：');
 }
 
 function handleDeleteShipment_(params) {
-  var id = params.id;
-  if (!id) throw new Error('缺少 id');
-  var rowNum = v2FindRow_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS, 'id', id);
-  if (rowNum === -1) throw new Error('找不到出貨批次：' + id);
-  var sh = v2Sheet_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS);
-  sh.deleteRow(rowNum);
-  return { ok: true, id: id };
+  return v2DeleteRowWithSnapshot_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS, 'id', params.id, 'deleteShipment', '找不到出貨批次：');
 }
 
 
@@ -1532,6 +1798,29 @@ function seedOrderShipDate_(quoteNo, shipDate) {
   }
   handleUpdateOrderStatus_({ quote_no: no, fields: { status: 'quoted', ship_date_est: ymd } });
   return { ok: true, mode: 'created', ship_date_est: ymd };
+}
+
+function syncOrderShipDateOnQuoteEdit_(quoteNo, shipDate) {
+  // 2026-08-24 修正：seedOrderShipDate_ 只在 order_status.ship_date_est 是空的時候才會填入，
+  // 已經有值就跳過（'already_set'）——報價單「預計出貨日」欄位改期後存檔，只要這張單
+  // 已經連結過訂單追蹤，order_status.ship_date_est 就再也不會跟著更新，行事曆（🚚）
+  // 讀到的永遠是最早那次的舊值。這支給 updateQuote 路徑用：還沒連結訂單追蹤的單
+  // 不主動建立（維持原規則）；已經實際出貨（ship_date_actual 有值）就不動，避免覆蓋
+  // 掉已經發生的出貨紀錄；日期沒變就不用打。
+  var no = String(quoteNo || '').trim();
+  var ymd = seedYmdOnly_(shipDate);
+  if (!no || !ymd) return { ok: false, skipped: 'no_date' };
+  var rowNum = v2FindRow_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS, 'quote_no', no);
+  if (rowNum === -1) return { ok: false, skipped: 'no_order' };
+  var sh = v2Sheet_(SHEET_ORDER_STATUS, ORDER_STATUS_HEADERS);
+  var actualCol = ORDER_STATUS_HEADERS.indexOf('ship_date_actual') + 1;
+  var actual = sh.getRange(rowNum, actualCol).getValue();
+  if (actual !== '' && actual !== null && actual !== undefined) return { ok: false, skipped: 'already_shipped' };
+  var estCol = ORDER_STATUS_HEADERS.indexOf('ship_date_est') + 1;
+  var cur = seedYmdOnly_(sh.getRange(rowNum, estCol).getValue());
+  if (cur === ymd) return { ok: false, skipped: 'unchanged' };
+  handleUpdateOrderStatus_({ quote_no: no, fields: { ship_date_est: ymd } });
+  return { ok: true, mode: 'synced', ship_date_est: ymd };
 }
 
 
@@ -1631,6 +1920,7 @@ function handleGetCustomers_(params) {
     return String(r.customer_id || '') !== '' || String(r.name || '') !== '';
   });
   if (!inc) rows = rows.filter(function (r) { return String(r.active).toUpperCase() !== 'N'; });
+  rows.forEach(function (r) { r.phone = phoneText_(r.phone); r.ship_phone = phoneText_(r.ship_phone); });
   return { ok: true, customers: rows };
 }
 
@@ -1641,6 +1931,7 @@ function handleSaveCustomer_(params) {
   if (!id && !name) return { ok: false, error: '客戶名稱必填' };
 
   var sh = v2Sheet_(SHEET_CUSTOMERS, CUSTOMERS_HEADERS);
+  try { ['phone', 'ship_phone'].forEach(function (h) { sh.getRange(1, CUSTOMERS_HEADERS.indexOf(h) + 1, sh.getMaxRows(), 1).setNumberFormat('@'); }); } catch (ePh) {}   // 2026-12-07 電話保持文字
   var rowNum = -1;
   if (id) rowNum = v2FindRow_(SHEET_CUSTOMERS, CUSTOMERS_HEADERS, 'customer_id', id);
   if (rowNum === -1 && name) {

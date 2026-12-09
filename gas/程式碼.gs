@@ -133,7 +133,7 @@ var OWNER_ONLY_ACTIONS_ = [
   'generateContract', 'setContractTemplate',   // 2026-09-15 合約產生（v6_contract.gs）
   // 2026-09-23 複檢：廠務連結的寫入動作（推單／同步／對照表／設定／手動連結／重算訂單追蹤／寄售同步）只有老闆帳號能按
   'factoryPushOrder', 'factorySync', 'saveFactoryMap', 'factorySetup', 'factorySetupTrigger', 'factoryLinkExisting', 'resyncOrderStatusFromQuotes', 'factoryConsignSync',
-  'factoryImportOne', 'replaceQuote' // 2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
+  'factoryImportOne', 'replaceQuote', 'syncFactoryMasters', // 2026-12-09 階段 1b 從廠務主檔同步（v9_masters.gs）／2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
 ];
 
 // ===================================================================
@@ -772,21 +772,18 @@ function handleRequest_(e) {
       case 'nextExportVer':
         requireAuth_(params);
         return jsonResponse_(handleNextExportVer_(params));
+      // 2026-12-09 階段 1b：公版酒／客戶酒譜不再從試算表同步，改成從廠務主檔重讀一次
       case 'syncOwnbrandProducts':
-        requireAuth_(params);
-        return jsonResponse_(handleSyncOwnbrandProducts_(params));
       case 'syncCustomerProducts':
-        requireAuth_(params);
-        return jsonResponse_(handleSyncCustomerProducts_(params));
       case 'syncAllCustomerProducts':
         requireAuth_(params);
-        return jsonResponse_(handleSyncAllCustomerProducts_(params));
+        return jsonResponse_(handleSyncFactoryMasters_({ force: true }));
       case 'getConsignCustomers':
         requireAuth_(params);
         return jsonResponse_(handleGetConsignCustomers_(params));
       case 'saveConsignCustomer':
         requireAuth_(params);
-        return jsonResponse_(handleSaveConsignCustomer_(params));
+        return jsonResponse_(handleSaveConsignCustomerQs_(params));   // 2026-12-09 階段 1b：折扣等以廠務為準
       case 'saveConsignDiscount':
         requireAuth_(params);
         return jsonResponse_(handleSaveConsignDiscount_(params));
@@ -868,18 +865,18 @@ function handleRequest_(e) {
         requireAuth_(params);
         return jsonResponse_(handleGetTodayDigest_(params));
       // ===== v39 客戶主檔（實作在 v2_extensions.gs）=====
+      // 2026-12-09 階段 1b（Molly）：客戶主檔改由廠務「客戶與價目」頁修改，這裡只讀（v9_masters.gs）
+      case 'syncFactoryMasters':
+        requireAuth_(params);
+        return jsonResponse_(handleSyncFactoryMasters_(params));
       case 'getCustomers':
         requireAuth_(params);
-        return jsonResponse_(handleGetCustomers_(params));
+        return jsonResponse_(handleGetCustomersWithAliases_(params));
       case 'saveCustomer':
-        requireAuth_(params);
-        return jsonResponse_(handleSaveCustomer_(params));
       case 'deleteCustomer':
-        requireAuth_(params);
-        return jsonResponse_(handleDeleteCustomer_(params));
       case 'seedCustomersFromQuotes':
         requireAuth_(params);
-        return jsonResponse_(handleSeedCustomersFromQuotes_(params));
+        return jsonResponse_({ ok: false, error: MASTERS_READONLY_MSG_ });
       case 'getUsers':
         requireAuth_(params);
         return jsonResponse_(handleGetUsers_(params));
@@ -1093,6 +1090,8 @@ function handleCreateQuote_(params) {
   mainSheet.appendRow(row);
   // 2026-09-23：統編欄設成純文字再寫一次，開頭的 0 才不會被轉成數字吃掉
   try { mainSheet.getRange(mainSheet.getLastRow(), MAIN_COLS.clientTaxId).setNumberFormat('@').setValue(row[MAIN_COLS.clientTaxId - 1]); } catch (eTax) {}
+  // 2026-12-07：聯絡電話／收件人電話也設成純文字再寫一次，開頭的 0 才不會被吃掉
+  try { [MAIN_COLS.contactPhone, MAIN_COLS.shipPhone].forEach(function (c) { mainSheet.getRange(mainSheet.getLastRow(), c).setNumberFormat('@').setValue(phoneText_(row[c - 1])); }); } catch (ePh) {}
 
   // 寫入品項 —— 一定要在鎖內做完（原本在 releaseLock 之後）：
   // 與 updateQuote 的「品項整表清掉重寫」並發時，這裡的 getLastRow()+1 可能落在對方即將覆寫的範圍，
@@ -1389,6 +1388,10 @@ function handleUpdateQuote_(params) {
     });
     rowArr[MAIN_COLS.clientTaxId - 1] = taxIdText_(rowArr[MAIN_COLS.clientTaxId - 1]);
     try { mainSheet.getRange(sheetRow, MAIN_COLS.clientTaxId).setNumberFormat('@'); } catch (eTax) {}   // 2026-09-23 統編保持文字
+    // 2026-12-07 電話保持文字
+    rowArr[MAIN_COLS.contactPhone - 1] = phoneText_(rowArr[MAIN_COLS.contactPhone - 1]);
+    rowArr[MAIN_COLS.shipPhone - 1] = phoneText_(rowArr[MAIN_COLS.shipPhone - 1]);
+    try { mainSheet.getRange(sheetRow, MAIN_COLS.contactPhone).setNumberFormat('@'); mainSheet.getRange(sheetRow, MAIN_COLS.shipPhone).setNumberFormat('@'); } catch (ePh) {}
     mainSheet.getRange(sheetRow, 1, 1, effW_(mainSheet, MAIN_HEADERS)).setValues([rowArr]);
 
     if (quote.items) {
@@ -1467,6 +1470,13 @@ function handleDeleteQuote_(params) {
 
 /* 2026-09-23：統編一律當文字（開頭 0 不能被 Sheets 吃掉，例如酒肉朋友 00164695）。
    純數字不足 8 碼 → 補回前導 0；讀、寫都過這一關。 */
+// 2026-12-07：電話保持文字；Sheets 會把純數字吃掉開頭的 0（0931999914→931999914），讀出時把 8~10 位且非 0 開頭的純數字補回 0
+function phoneText_(v) {
+  var s = String(v == null ? '' : v).trim();
+  if (/^\d{8,10}$/.test(s) && s.charAt(0) !== '0') s = '0' + s;
+  return s;
+}
+
 function taxIdText_(v) {
   var s = String(v === null || v === undefined ? '' : v).trim();
   if (/^\d{1,7}$/.test(s)) s = ('00000000' + s).slice(-8);
@@ -1480,7 +1490,7 @@ function rowToQuoteObject_(row) {
     clientName: row[MAIN_COLS.clientName - 1],
     contactName: row[MAIN_COLS.contactName - 1],
     clientTaxId: taxIdText_(row[MAIN_COLS.clientTaxId - 1]),
-    contactPhone: row[MAIN_COLS.contactPhone - 1],
+    contactPhone: phoneText_(row[MAIN_COLS.contactPhone - 1]),
     clientAddress: row[MAIN_COLS.clientAddress - 1],
     quoteDate: formatDateValue_(row[MAIN_COLS.quoteDate - 1]),
     expiryDate: formatDateValue_(row[MAIN_COLS.expiryDate - 1]),
@@ -1509,7 +1519,7 @@ function rowToQuoteObject_(row) {
     svcAmount: row[MAIN_COLS.svcAmount - 1],
     invoiceTitle: row[MAIN_COLS.invoiceTitle - 1],
     shipContact: row[MAIN_COLS.shipContact - 1],
-    shipPhone: row[MAIN_COLS.shipPhone - 1],
+    shipPhone: phoneText_(row[MAIN_COLS.shipPhone - 1]),
     shipAddress: row[MAIN_COLS.shipAddress - 1],
     expectedShipDate: formatDateValue_(row[MAIN_COLS.expectedShipDate - 1]),
     showShipDate: row[MAIN_COLS.showShipDate - 1]

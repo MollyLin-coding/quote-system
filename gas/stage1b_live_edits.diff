@@ -1,0 +1,136 @@
+--- "\347\250\213\345\274\217\347\242\274.gs"	2026-12-09 17:47:17.365904170 +0800
++++ "new/\347\250\213\345\274\217\347\242\274.gs"	2026-12-09 17:51:17.426475399 +0800
+@@ -133,7 +133,7 @@
+   'generateContract', 'setContractTemplate',   // 2026-09-15 合約產生（v6_contract.gs）
+   // 2026-09-23 複檢：廠務連結的寫入動作（推單／同步／對照表／設定／手動連結／重算訂單追蹤／寄售同步）只有老闆帳號能按
+   'factoryPushOrder', 'factorySync', 'saveFactoryMap', 'factorySetup', 'factorySetupTrigger', 'factoryLinkExisting', 'resyncOrderStatusFromQuotes', 'factoryConsignSync',
+-  'factoryImportOne', 'replaceQuote' // 2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
++  'factoryImportOne', 'replaceQuote', 'syncFactoryMasters', // 2026-12-09 階段 1b 從廠務主檔同步（v9_masters.gs）／2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
+ ];
+ 
+ // ===================================================================
+@@ -772,21 +772,18 @@
+       case 'nextExportVer':
+         requireAuth_(params);
+         return jsonResponse_(handleNextExportVer_(params));
++      // 2026-12-09 階段 1b：公版酒／客戶酒譜不再從試算表同步，改成從廠務主檔重讀一次
+       case 'syncOwnbrandProducts':
+-        requireAuth_(params);
+-        return jsonResponse_(handleSyncOwnbrandProducts_(params));
+       case 'syncCustomerProducts':
+-        requireAuth_(params);
+-        return jsonResponse_(handleSyncCustomerProducts_(params));
+       case 'syncAllCustomerProducts':
+         requireAuth_(params);
+-        return jsonResponse_(handleSyncAllCustomerProducts_(params));
++        return jsonResponse_(handleSyncFactoryMasters_({ force: true }));
+       case 'getConsignCustomers':
+         requireAuth_(params);
+         return jsonResponse_(handleGetConsignCustomers_(params));
+       case 'saveConsignCustomer':
+         requireAuth_(params);
+-        return jsonResponse_(handleSaveConsignCustomer_(params));
++        return jsonResponse_(handleSaveConsignCustomerQs_(params));   // 2026-12-09 階段 1b：折扣等以廠務為準
+       case 'saveConsignDiscount':
+         requireAuth_(params);
+         return jsonResponse_(handleSaveConsignDiscount_(params));
+@@ -868,18 +865,18 @@
+         requireAuth_(params);
+         return jsonResponse_(handleGetTodayDigest_(params));
+       // ===== v39 客戶主檔（實作在 v2_extensions.gs）=====
++      // 2026-12-09 階段 1b（Molly）：客戶主檔改由廠務「客戶與價目」頁修改，這裡只讀（v9_masters.gs）
++      case 'syncFactoryMasters':
++        requireAuth_(params);
++        return jsonResponse_(handleSyncFactoryMasters_(params));
+       case 'getCustomers':
+         requireAuth_(params);
+-        return jsonResponse_(handleGetCustomers_(params));
++        return jsonResponse_(handleGetCustomersWithAliases_(params));
+       case 'saveCustomer':
+-        requireAuth_(params);
+-        return jsonResponse_(handleSaveCustomer_(params));
+       case 'deleteCustomer':
+-        requireAuth_(params);
+-        return jsonResponse_(handleDeleteCustomer_(params));
+       case 'seedCustomersFromQuotes':
+         requireAuth_(params);
+-        return jsonResponse_(handleSeedCustomersFromQuotes_(params));
++        return jsonResponse_({ ok: false, error: MASTERS_READONLY_MSG_ });
+       case 'getUsers':
+         requireAuth_(params);
+         return jsonResponse_(handleGetUsers_(params));
+--- v5_factory.gs	2026-12-09 17:47:17.367023217 +0800
++++ new/v5_factory.gs	2026-12-09 18:10:47.247282292 +0800
+@@ -380,6 +380,24 @@
+   });
+   return parts.length ? FX_QNOTE_BEGIN + parts.join('；') + FX_QNOTE_END : '';
+ }
++// 2026-12-09 階段 1（Molly 選「付款條件＋備註列」）：自訂報價單的【報價單備註】＝沒有金額的說明列（付款條件、交期、配送…），
++//   每列寫成「項目：說明」；有金額的品項列不帶。找不到這張自訂單回 null（不送 noteSection、不動廠務備註）。
++function fxCustomNoteSection_(quoteNo) {
++  var r = null;
++  v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS).forEach(function (x) { if (String(x.quote_no) === String(quoteNo)) r = x; });
++  if (!r) return null;
++  var items = []; try { items = JSON.parse(String(r.items_json || '[]')) || []; } catch (e) { items = []; }
++  var one = function (s) { return String(s == null ? '' : s).replace(/\s*[\r\n]+\s*/g, '；').replace(/；+/g, '；').replace(/^；|；$/g, '').trim(); };
++  var parts = [];
++  items.forEach(function (it) {
++    var amt = Number(String(it.subval == null ? '' : it.subval).replace(/[,\s]/g, '')) || 0;
++    if (amt !== 0 || !rqBlank_(it.price) && Number(it.price) !== 0) return;
++    var nm = one(it.name), nt = one(it.note);
++    if (!nm && !nt) return;
++    parts.push(nm && nt ? nm + '：' + nt : (nm || nt));
++  });
++  return parts.length ? FX_QNOTE_BEGIN + parts.join('；') + FX_QNOTE_END : '';
++}
+ function fxNoteSectionOf_(note) {
+   var s = String(note || ''), a = s.indexOf(FX_QNOTE_BEGIN); if (a < 0) return '';
+   var b = s.indexOf(FX_QNOTE_END, a); return b < 0 ? s.slice(a) + FX_QNOTE_END : s.slice(a, b + FX_QNOTE_END.length);
+@@ -1047,6 +1065,8 @@
+   try { var r = handleFactorySync_({}); Logger.log(JSON.stringify(r).slice(0, 500)); } catch (e) { Logger.log('runFactorySync error: ' + e); }
+   // 2026-09-23：寄售帳也跟著每小時同步（以廠務為主）；失敗不影響上面訂單同步
+   try { var c = handleFactoryConsignSync_({}); Logger.log('consign: ' + JSON.stringify(c).slice(0, 500)); } catch (e) { Logger.log('runFactorySync consign error: ' + e); }
++  // 2026-12-09 階段 1b：客戶／公版酒／代工價目跟著每小時從廠務主檔同步（主檔沒變就跳過）
++  try { var ms = syncFactoryMasters_({}); Logger.log('masters: ' + JSON.stringify(ms).slice(0, 500)); } catch (e) { Logger.log('runFactorySync masters error: ' + e); }
+ }
+ function setupFactorySyncTrigger() {
+   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'runFactorySync') ScriptApp.deleteTrigger(t); });
+@@ -1081,7 +1101,15 @@
+   if (!quoteNo || !orderNo) throw new Error('缺少 quote_no 或 factory_order_no');
+   var cur = fxLinksAll_().filter(function (l) { return String(l.quote_no) === quoteNo && l.factory_order_no; })[0];
+   if (cur && String(cur.factory_order_no) !== orderNo) return { ok: false, error: '這張報價單已連結廠務訂單 ' + cur.factory_order_no };
+-  var mk = fxCall_('extMarkImported', { orderNo: orderNo, quoteNo: quoteNo });
++  // 2026-12-09 階段 1：連結時一起把【報價單備註】段帶到廠務（廠務 extMarkImported 只換這一段，同仁寫的不動）。
++  //   標準報價單才帶；自訂報價單（讀不到 getQuoteById）先不帶，要帶哪些內容待 Molly 決定。
++  var mkp = { orderNo: orderNo, quoteNo: quoteNo };
++  try {
++    var qq = handleGetQuoteById_({ quoteNo: quoteNo });
++    if (qq && qq.ok && qq.quote) mkp.noteSection = fxQuoteNoteSection_(qq.quote);
++    else { var cs = fxCustomNoteSection_(quoteNo); if (cs !== null) mkp.noteSection = cs; }
++  } catch (e) {}
++  var mk = fxCall_('extMarkImported', mkp);
+   if (!mk || !mk.ok) return { ok: false, error: '廠務回填失敗：' + ((mk && mk.error) || '無回應') };
+   fxLinkUpsert_(quoteNo, { factory_order_no: orderNo, source: 'link', note: '手動連結廠務既有訂單' });
+   try { logChange_('factoryLinkExisting', quoteNo, { factory_order_no: orderNo }); } catch (e) {}
+--- v3_ownbrand.gs	2026-12-09 17:47:17.366590992 +0800
++++ new/v3_ownbrand.gs	2026-12-09 17:51:17.427808518 +0800
+@@ -207,7 +207,8 @@
+ 
+ // 每日觸發器目標（非底線函式，確保時間觸發器可掛）
+ function runOwnbrandSync() {
+-  return syncOwnbrandProducts_();
++  // 2026-12-09 階段 1b：公版酒改由廠務主檔供應，不再讀「南坡萬公版_v2」；每日觸發器保留，改成從廠務主檔同步
++  return syncFactoryMasters_({});
+ }
+ 
+ // 建立/重建每日同步觸發器（手動執行一次）
+--- v3_1_customer_recipe.gs	2026-12-09 17:47:17.366660583 +0800
++++ new/v3_1_customer_recipe.gs	2026-12-09 17:51:17.427935963 +0800
+@@ -226,6 +226,7 @@
+ 
+ // 每日觸發器目標（非底線函式，確保觸發器可掛且不會被 Run 選單隱藏）
+ function runCustomerRecipeSync() {
++  return { stopped: '2026-12-09 階段 1b：代工價目改由廠務主檔供應（runFactorySync 每小時同步），不再讀客戶酒譜表' };
+   var results = syncAllCustomerProducts_();
+   /* 複檢 2026-08-13 #1-6：原本每日同步失敗完全靜默——客戶把酒譜表的欄位標題改掉（例如「售價」
+      改成「售價(未稅)」）或分頁改名，那家客戶的品名／售價從此每天同步失敗，報價單一直用舊價，

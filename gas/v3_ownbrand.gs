@@ -207,7 +207,8 @@ function handleSyncOwnbrandProducts_(params) {
 
 // 每日觸發器目標（非底線函式，確保時間觸發器可掛）
 function runOwnbrandSync() {
-  return syncOwnbrandProducts_();
+  // 2026-12-09 階段 1b：公版酒改由廠務主檔供應，不再讀「南坡萬公版_v2」；每日觸發器保留，改成從廠務主檔同步
+  return syncFactoryMasters_({});
 }
 
 // 建立/重建每日同步觸發器（手動執行一次）

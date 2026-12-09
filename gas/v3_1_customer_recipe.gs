@@ -226,7 +226,23 @@ function handleSyncAllCustomerProducts_(params) {
 
 // 每日觸發器目標（非底線函式，確保觸發器可掛且不會被 Run 選單隱藏）
 function runCustomerRecipeSync() {
-  return syncAllCustomerProducts_();
+  return { stopped: '2026-12-09 階段 1b：代工價目改由廠務主檔供應（runFactorySync 每小時同步），不再讀客戶酒譜表' };
+  var results = syncAllCustomerProducts_();
+  /* 複檢 2026-08-13 #1-6：原本每日同步失敗完全靜默——客戶把酒譜表的欄位標題改掉（例如「售價」
+     改成「售價(未稅)」）或分頁改名，那家客戶的品名／售價從此每天同步失敗，報價單一直用舊價，
+     畫面上沒有任何跡象。改成：一律寫 change_log，有失敗就寄信通知。 */
+  try { logChange_('runCustomerRecipeSync', '', { results: results }); } catch (e) {}
+  try {
+    var bad = (results || []).filter(function (r) { return !r.ok; });
+    if (bad.length) {
+      var body = '以下客戶的酒譜自動同步失敗，這幾家的品名／售價會停在上一次成功的版本：\n\n'
+        + bad.map(function (r) { return '・' + r.company_id + '：' + r.error; }).join('\n')
+        + '\n\n常見原因：客戶把酒譜表的欄位標題改了、分頁改名，或收回了共用權限。\n'
+        + '確認後可到報價單頁按「同步最新酒譜」重試。';
+      MailApp.sendEmail(Session.getEffectiveUser().getEmail(), '⚠ 客戶酒譜同步失敗 ' + bad.length + ' 家', body);
+    }
+  } catch (e) {}
+  return results;
 }
 
 // 建立/重建每日同步觸發器（手動執行一次）；可跟公版同步共用清晨晪段

@@ -380,6 +380,24 @@ function fxQuoteNoteSection_(quote) {
   });
   return parts.length ? FX_QNOTE_BEGIN + parts.join('；') + FX_QNOTE_END : '';
 }
+// 2026-12-09 階段 1（Molly 選「付款條件＋備註列」）：自訂報價單的【報價單備註】＝沒有金額的說明列（付款條件、交期、配送…），
+//   每列寫成「項目：說明」；有金額的品項列不帶。找不到這張自訂單回 null（不送 noteSection、不動廠務備註）。
+function fxCustomNoteSection_(quoteNo) {
+  var r = null;
+  v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS).forEach(function (x) { if (String(x.quote_no) === String(quoteNo)) r = x; });
+  if (!r) return null;
+  var items = []; try { items = JSON.parse(String(r.items_json || '[]')) || []; } catch (e) { items = []; }
+  var one = function (s) { return String(s == null ? '' : s).replace(/\s*[\r\n]+\s*/g, '；').replace(/；+/g, '；').replace(/^；|；$/g, '').trim(); };
+  var parts = [];
+  items.forEach(function (it) {
+    var amt = Number(String(it.subval == null ? '' : it.subval).replace(/[,\s]/g, '')) || 0;
+    if (amt !== 0 || !rqBlank_(it.price) && Number(it.price) !== 0) return;
+    var nm = one(it.name), nt = one(it.note);
+    if (!nm && !nt) return;
+    parts.push(nm && nt ? nm + '：' + nt : (nm || nt));
+  });
+  return parts.length ? FX_QNOTE_BEGIN + parts.join('；') + FX_QNOTE_END : '';
+}
 function fxNoteSectionOf_(note) {
   var s = String(note || ''), a = s.indexOf(FX_QNOTE_BEGIN); if (a < 0) return '';
   var b = s.indexOf(FX_QNOTE_END, a); return b < 0 ? s.slice(a) + FX_QNOTE_END : s.slice(a, b + FX_QNOTE_END.length);
@@ -1047,6 +1065,8 @@ function runFactorySync() {
   try { var r = handleFactorySync_({}); Logger.log(JSON.stringify(r).slice(0, 500)); } catch (e) { Logger.log('runFactorySync error: ' + e); }
   // 2026-09-23：寄售帳也跟著每小時同步（以廠務為主）；失敗不影響上面訂單同步
   try { var c = handleFactoryConsignSync_({}); Logger.log('consign: ' + JSON.stringify(c).slice(0, 500)); } catch (e) { Logger.log('runFactorySync consign error: ' + e); }
+  // 2026-12-09 階段 1b：客戶／公版酒／代工價目跟著每小時從廠務主檔同步（主檔沒變就跳過）
+  try { var ms = syncFactoryMasters_({}); Logger.log('masters: ' + JSON.stringify(ms).slice(0, 500)); } catch (e) { Logger.log('runFactorySync masters error: ' + e); }
 }
 function setupFactorySyncTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'runFactorySync') ScriptApp.deleteTrigger(t); });
@@ -1081,7 +1101,15 @@ function handleFactoryLinkExisting_(params) {
   if (!quoteNo || !orderNo) throw new Error('缺少 quote_no 或 factory_order_no');
   var cur = fxLinksAll_().filter(function (l) { return String(l.quote_no) === quoteNo && l.factory_order_no; })[0];
   if (cur && String(cur.factory_order_no) !== orderNo) return { ok: false, error: '這張報價單已連結廠務訂單 ' + cur.factory_order_no };
-  var mk = fxCall_('extMarkImported', { orderNo: orderNo, quoteNo: quoteNo });
+  // 2026-12-09 階段 1：連結時一起把【報價單備註】段帶到廠務（廠務 extMarkImported 只換這一段，同仁寫的不動）。
+  //   標準報價單才帶；自訂報價單（讀不到 getQuoteById）先不帶，要帶哪些內容待 Molly 決定。
+  var mkp = { orderNo: orderNo, quoteNo: quoteNo };
+  try {
+    var qq = handleGetQuoteById_({ quoteNo: quoteNo });
+    if (qq && qq.ok && qq.quote) mkp.noteSection = fxQuoteNoteSection_(qq.quote);
+    else { var cs = fxCustomNoteSection_(quoteNo); if (cs !== null) mkp.noteSection = cs; }
+  } catch (e) {}
+  var mk = fxCall_('extMarkImported', mkp);
   if (!mk || !mk.ok) return { ok: false, error: '廠務回填失敗：' + ((mk && mk.error) || '無回應') };
   fxLinkUpsert_(quoteNo, { factory_order_no: orderNo, source: 'link', note: '手動連結廠務既有訂單' });
   try { logChange_('factoryLinkExisting', quoteNo, { factory_order_no: orderNo }); } catch (e) {}
@@ -1589,7 +1617,35 @@ var RQ_OS_LABEL_ = { status: '進度', deposit_amt: '訂金', deposit_date: '訂
   invoice_detail: '發票明細', invoice_photos: '發票照片', final_date_est: '尾款預計日', closed_at: '結案日', cust_lot: '客戶批號' };
 var RQ_STAGE_ = { quoted: 1, deposit: 2, production: 3, shipped: 4, invoiced: 5, paid: 6, closed: 7 };
 function rqBlank_(v) { return String(v == null ? '' : v).trim() === ''; }
-function rqQuoteRow_(quoteNo) {
+// 2026-12-08 取代舊單支援自訂單：自訂單的狀態存在 client_json（quote_only），作廢＝整列刪除（先把內容寫進異動日誌，跟 deleteCustomQuote 一樣）
+function rqCustomRow_(quoteNo) {
+  var r = null;
+  v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS).forEach(function (x) { if (String(x.quote_no) === String(quoteNo)) r = x; });
+  if (!r) return null;
+  var cj = {}; try { cj = JSON.parse(String(r.client_json || '{}')) || {}; } catch (e1) { cj = {}; }
+  var tj = {}; try { tj = JSON.parse(String(r.totals_json || '{}')) || {}; } catch (e2) { tj = {}; }
+  return { custom: true, row: 0, no: String(quoteNo), client: String(r.client || ''), status: cj.quote_only ? '純報價' : '', gt: Math.round(Number(tj.total) || 0), by: '', shipDate: String(cj.ship_est || '') };
+}
+function rqCustomSetStatus_(quoteNo, status) {
+  var rowNum = v2FindRow_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS, 'quote_no', quoteNo);
+  if (rowNum === -1) throw new Error('找不到自訂單 ' + quoteNo);
+  var sh = v2Sheet_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS);
+  if (status === '已刪除') {
+    var vals = sh.getRange(rowNum, 1, 1, CUSTOM_QUOTES_HEADERS.length).getValues()[0], snap = {};
+    CUSTOM_QUOTES_HEADERS.forEach(function (h, i) { snap[h] = vals[i] instanceof Date ? Utilities.formatDate(vals[i], 'Asia/Taipei', 'yyyy-MM-dd') : vals[i]; });
+    try { logChange_('deleteCustomQuote', quoteNo, snap); } catch (e3) {}
+    sh.deleteRow(rowNum);
+    return;
+  }
+  // 其他狀態（草稿）＝純報價轉正式單：拿掉 client_json.quote_only
+  var ci = CUSTOM_QUOTES_HEADERS.indexOf('client_json') + 1;
+  var cj = {}; try { cj = JSON.parse(String(sh.getRange(rowNum, ci).getValue() || '{}')) || {}; } catch (e4) { cj = {}; }
+  cj.quote_only = false;
+  sh.getRange(rowNum, ci).setValue(JSON.stringify(cj));
+  sh.getRange(rowNum, CUSTOM_QUOTES_HEADERS.indexOf('updated_at') + 1).setValue(tpeNow_());
+}
+function rqQuoteRow_(quoteNo) { return rqQuoteRowMain_(quoteNo) || rqCustomRow_(quoteNo); }
+function rqQuoteRowMain_(quoteNo) {
   var sh = ssApp_().getSheetByName(SHEET_MAIN);
   if (!sh || sh.getLastRow() < 2) return null;
   var data = sh.getRange(2, 1, sh.getLastRow() - 1, effW_(sh, MAIN_HEADERS)).getValues();
@@ -1603,6 +1659,7 @@ function rqQuoteRow_(quoteNo) {
   return null;
 }
 function rqSetStatus_(quoteNo, status) {
+  if (!rqQuoteRowMain_(quoteNo) && rqCustomRow_(quoteNo)) { rqCustomSetStatus_(quoteNo, status); return; }
   var q = rqQuoteRow_(quoteNo);
   if (!q) throw new Error('找不到報價單 ' + quoteNo);
   var sh = ssApp_().getSheetByName(SHEET_MAIN);
@@ -1611,6 +1668,7 @@ function rqSetStatus_(quoteNo, status) {
 }
 // 純報價的記號除了主表狀態，品項表 docopts 特殊列的 flavorList JSON 也有 quoteOnly——不拿掉的話，打開這張再按儲存又會變回純報價
 function rqClearQuoteOnly_(quoteNo) {
+  if (!rqQuoteRowMain_(quoteNo)) return 0;   // 自訂單沒有品項表的 docopts 記號
   var sh = ssApp_().getSheetByName(SHEET_ITEMS);
   if (!sh || sh.getLastRow() < 2) return 0;
   var lock = LockService.getScriptLock(); lock.waitLock(20000);

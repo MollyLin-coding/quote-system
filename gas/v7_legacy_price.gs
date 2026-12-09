@@ -39,10 +39,10 @@ function isLegacyCustomerId_(customerId) {
 /* 名稱比對（跟前端 psIsLegacyClient 同一套）：中文連續 2 字↑、英數連續 4 字↑ 的詞，出現在客戶名稱裡就算 */
 function legacyNameTokens_(s) {
   var t = String(s || '').toLowerCase();
-  return (t.match(/[一-鿿]{2,}/g) || []).concat(t.match(/[a-z0-9]{4,}/g) || []);
+  return (t.match(/[\u4e00-\u9fff]{2,}/g) || []).concat(t.match(/[a-z0-9]{4,}/g) || []);
 }
 function isLegacyClientName_(clientName) {
-  var key = String(clientName || '').toLowerCase().replace(/[\s　]+/g, '');
+  var key = String(clientName || '').toLowerCase().replace(/[\s\u3000]+/g, '');
   if (!key) return false;
   return legacyCustomers_().some(function (c) {
     return legacyNameTokens_(c.name).some(function (tok) { return key.indexOf(tok) !== -1; });

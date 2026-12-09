@@ -90,6 +90,7 @@ function dgClientMap_() {
     v2ReadAll_(SHEET_CUSTOM_QUOTES, CUSTOM_QUOTES_HEADERS).forEach(function (q) {
       var no = String(q.quote_no || '').trim();
       if (!no) return;
+      try { if ((JSON.parse(String(q.client_json || '{}')) || {}).quote_only) return; } catch (eQo) {}   // 2026-12-08 自訂單純報價不算訂單
       var tot = 0;
       try { tot = dgNum_((JSON.parse(q.totals_json || '{}') || {}).total); } catch (e) { tot = 0; }
       map[no] = { client: dgClientShort_(q.client), grand_total: tot };
@@ -170,6 +171,8 @@ function buildTodayDigest_(opts) {
       var st = effOrdStatus_(o);
       if (st !== 'shipped' && st !== 'invoiced') return;
       if (o.final_date) return;
+      // 2026-12-03 Molly（拾山）：預付全額＝訂金已收且尾款明確記成 0 → 沒有尾款要收，不催
+      if (String(o.deposit_date == null ? '' : o.deposit_date).trim() && String(o.final_amt == null ? '' : o.final_amt).trim() !== '' && Number(o.final_amt) === 0) return;
       var planned = dgYmd_(o.final_date_est);
       var ahead = planned ? dgDiffDays_(today, planned) : null;
       // 預計尾款日 ≦ 今天+7、已逾期、或根本沒填 → 算「急」
@@ -281,6 +284,7 @@ function buildTodayDigest_(opts) {
     var ymIndex = y * 12 + (mo - 1);
     items.forEach(function (it) {
       var kind = String(it.kind || '');
+      if (String(it.category || '') === '私人') return;   // 2026-09-02 Molly：私人行程不進今日待辦／每日摘要
       var hit = false;
       if (kind === 'memo') {
         hit = (dgYmd_(it.date) === today) && String(it.done || '') !== 'Y';
@@ -319,6 +323,19 @@ function handleGetTodayDigest_(params) {
                    (p.urgentOnly === true || String(p.urgentOnly) === 'true');
   var d = buildTodayDigest_({ urgentOnly: urgentOnly });
   d.scope = urgentOnly ? 'urgent' : 'all';
+  /* 2026-09-01 複檢（2026-08-13 #2-5 的後端那一半，一直沒做）：行事曆設計上不開放給一般使用者
+     （listCalendarItems 本來就是 owner-only），但這支彙總會把當天的行事曆事項（含「私人」分類）
+     一起送出去，而且**登入回應就夾帶了** → 阿軒／Vic 的瀏覽器會把它存進 localStorage。
+     前端 8/13 起已擋著不顯示，這裡把資料本身也拿掉。
+     role 優先看呼叫端傳進來的（login 那條路 CURRENT_USER_ 還沒設）；判斷不出來時維持原樣，
+     絕不能因為這段讓老闆自己看不到行事曆。 */
+  try {
+    var _role = String(p._role || '');
+    if (!_role && typeof CURRENT_USER_ !== 'undefined' && CURRENT_USER_ && CURRENT_USER_.role) {
+      _role = String(CURRENT_USER_.role);
+    }
+    if (_role && _role !== 'owner') d.calendar = [];
+  } catch (e) {}
   if (p.withText === true || String(p.withText) === 'true') {
     try { d.text = digestTextSummary_(d); } catch (e) { d.text = ''; }
   }
