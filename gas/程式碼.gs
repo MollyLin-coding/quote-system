@@ -1560,6 +1560,24 @@ function handleGenerateQuoteDocument_(params) {
   const quoteNo = params.quoteNo;
   if (!quoteNo) throw new Error('缺少 quoteNo');
 
+  // 2026-12-10 階段 3：報價單改存廠務後，廠務把整張單（含品項、圖片）帶過來，這裡只負責產生文件，不讀也不寫報價單主表
+  var fxQuote = params.quote;
+  if (typeof fxQuote === 'string') { try { fxQuote = JSON.parse(fxQuote); } catch (eFq) { fxQuote = null; } }
+  if (fxQuote && typeof fxQuote === 'object') {
+    if (String(fxQuote.quoteNo || '') !== String(quoteNo)) return { ok: false, error: '單號不一致' };
+    if (!Array.isArray(fxQuote.items)) fxQuote.items = [];
+    if (!Array.isArray(fxQuote.images)) fxQuote.images = [];
+    if (params.overwrite === true || params.overwrite === 'true') {
+      try { quotePdfMarkInactive_(quoteNo); } catch (e) {}
+      try { if (params.prevPdfUrl) qpTrashByUrl_(params.prevPdfUrl); } catch (e) {}
+      try { if (params.prevDocUrl) qpTrashByUrl_(params.prevDocUrl); } catch (e) {}
+    }
+    const fxBuilt = buildQuoteDoc_(fxQuote);
+    try { quotePdfAppend_(quoteNo, fxBuilt.pdfUrl, fxBuilt.docUrl, fxBuilt.fileNameBase); } catch (e) {}
+    return { ok: true, quoteNo: quoteNo, pdfUrl: fxBuilt.pdfUrl, docUrl: fxBuilt.docUrl, fileNameBase: fxBuilt.fileNameBase,
+      pdfBase64: fxBuilt.pdfBase64, docxBase64: fxBuilt.docxBase64, fromFactory: true };
+  }
+
   const quote = getQuoteWithItems_(quoteNo);
   if (!quote) return { ok: false, error: '找不到報價單：' + quoteNo };
 
