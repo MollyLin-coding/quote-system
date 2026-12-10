@@ -1368,6 +1368,7 @@ function handleFactoryConsignSync_(params) {
       rows.sort(function (a, b) { return String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id || '').localeCompare(String(b.id || '')); });
       rows.forEach(function (fr) {
         var id = String(fr.id || '').trim(); if (!id || have[id]) return;
+        if (id.indexOf('S2-') === 0) return;   // 2026-12-10 階段 2：從報價系統補登到廠務的列（報價系統本來就有），不再匯回來
         var dealerKey = String(fr.dealer || '').trim();
         var cid = dm.map[dealerKey];
         var typeRaw = String(fr.type || '').trim();
