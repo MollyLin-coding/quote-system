@@ -572,6 +572,9 @@ function handleRequest_(e) {
         throw new Error('FORBIDDEN: 合約功能只開放 Molly 與 Kevin 帳號');
       }
     }
+    // 2026-12-10 Molly：搬移完成後以廠務為主，報價系統只查舊紀錄 → 已連到廠務訂單的單，訂單追蹤／出貨／發票不能再在這裡改（v5_factory.gs qsOrdLockCheck_）
+    var _qsLock = (typeof qsOrdLockCheck_ === 'function') ? qsOrdLockCheck_(action, params) : '';
+    if (_qsLock) return jsonResponse_({ ok: false, locked: true, error: _qsLock });
     switch (action) {
       case 'verifyHeaders':
         return jsonResponse_(verifyHeadersReport_());

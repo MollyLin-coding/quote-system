@@ -1062,7 +1062,7 @@ function runFactorySync() {
   // 複檢 0923：排程不走 doPost，MAIN_COLS／ITEM_COLS 的動態欄位對應要自己先解析（不然主表搬過欄時會讀／寫錯欄）
   try { if (typeof ssCacheReset_ === 'function') ssCacheReset_(); } catch (e) {}
   try { if (typeof resolveColMaps_ === 'function') resolveColMaps_(); } catch (e) {}
-  try { var r = handleFactorySync_({}); Logger.log(JSON.stringify(r).slice(0, 500)); } catch (e) { Logger.log('runFactorySync error: ' + e); }
+  // 2026-12-10 Molly：以廠務為主後，停掉「廠務→報價系統」的狀態／出貨抄回與金額比對（handleFactorySync_）；推單、寄售、主檔同步照舊
   // 2026-09-23：寄售帳也跟著每小時同步（以廠務為主）；失敗不影響上面訂單同步
   try { var c = handleFactoryConsignSync_({}); Logger.log('consign: ' + JSON.stringify(c).slice(0, 500)); } catch (e) { Logger.log('runFactorySync consign error: ' + e); }
   // 2026-12-09 階段 1b：客戶／公版酒／代工價目跟著每小時從廠務主檔同步（主檔沒變就跳過）
@@ -2023,4 +2023,28 @@ function handleFactoryStage2Migrate_(params) {
     try { logChange_('factoryStage2Migrate', 'stage2', { orders: out.length, skipped: skipped.length }); } catch (e) {}
   }
   return { ok: true, apply: apply, report: out, skipped: skipped };
+}
+
+// ═══ 2026-12-10 Molly：搬移完成後以廠務為主，報價系統只拿來查舊紀錄 ═══
+// 已連到廠務訂單（factory_links 有廠務單號、不是「廠務已刪除」）的報價單：訂單追蹤、分批出貨、發票的寫入一律擋下，請到廠務系統改。
+// 沒有廠務訂單的（純報價、草稿）照舊可以改（Molly 12/10：未成交列留在試算表）。手動「同步廠務」也停用。
+var QS_ORD_LOCK_MSG = '這張單已改在廠務系統更新（2026-12-10 起以廠務為主），報價系統只能查看。請到廠務 APP 訂單詳情修改。';
+function qsOrdLockedQuote_(quoteNo) {
+  var q = String(quoteNo || '').trim(); if (!q) return false;
+  if (typeof S2_HOLD !== 'undefined' && S2_HOLD[q]) return false;   // 日光貳叁相關還沒搬（Molly 12/10 再確認），先照舊可改
+  return fxLinksAll_().some(function (l) { return String(l.quote_no) === q && String(l.factory_order_no || '').trim() && String(l.factory_status || '') !== '廠務已刪除'; });
+}
+function qsOrdQuoteOfRow_(sheet, headers, id) {
+  var r = v2ReadAll_(sheet, headers).filter(function (x) { return String(x.id) === String(id || ''); })[0];
+  return r ? String(r.quote_no || '') : '';
+}
+function qsOrdLockCheck_(action, params) {
+  var p = params || {};
+  if (action === 'factorySync') return '「同步廠務」已停用：2026-12-10 起訂單金流以廠務為主，不再把廠務狀態抄回報價系統。';
+  var q = '';
+  if (action === 'updateOrderStatus' || action === 'addShipment' || action === 'addInvoice' || action === 'saveInvoicePhotos') q = p.quote_no || p.quoteNo;
+  else if (action === 'updateShipment' || action === 'deleteShipment') q = qsOrdQuoteOfRow_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS, p.id);
+  else if (action === 'updateInvoice' || action === 'deleteInvoice') q = qsOrdQuoteOfRow_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS, p.id);
+  else return '';
+  return qsOrdLockedQuote_(q) ? QS_ORD_LOCK_MSG : '';
 }
