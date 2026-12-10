@@ -132,6 +132,9 @@ async function fxPushOrderDo(no, btn){
 /* 同步：廠務 → 報價系統（狀態／Lot／出貨紀錄／金流比對／同仁新建單匯入） */
 async function fxSyncNow(btn, silent){
   if(!AUTH_TOKEN) return null;
+  // 2026-12-10 Molly：以廠務為主後停掉「廠務→報價系統」同步（後端 v117 也已擋下），自動同步不再打
+  if(silent) return null;
+  toast('「同步廠務」已停用：2026-12-10 起訂單金流以廠務為主，請到廠務系統查看／更新', 'ok'); return null;
   try{
     if(btn) btnBusy(btn, true, '同步中…');
     const r = await apiCall({ action:'factorySync', token:AUTH_TOKEN });
