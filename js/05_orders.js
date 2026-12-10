@@ -1335,6 +1335,7 @@ function exportReport(){
    - 從沒建過訂單追蹤進度列 → 行事曆本來就沒有這張單，什麼都不做。
    出貨日不會憑空消失：報價單上的「預計出貨日」欄位完全沒被動到。 */
 async function qoShipCalendarOnSave(quoteNo, quote, qOnly, wasQo){
+  if(typeof fxOn==='function' && fxOn()) return;   // 廠務模式不動報價系統的訂單追蹤／行事曆
   const no=String(quoteNo||'').trim();
   if(!no || !AUTH_TOKEN || typeof readCall!=='function') return;
   if(typeof isOwner==='function' && !isOwner()) return;   // updateOrderStatus 是 owner-only，一般使用者不要跳一堆錯誤提示

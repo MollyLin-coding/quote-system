@@ -124,7 +124,71 @@ const _busy={};   // 各儲存動作的「進行中」旗標，避免連點重�
 /* 2026-09-23 複檢：廠務連結的動作要等廠務那台回應（整包訂單＋出貨紀錄實測 15～20 秒），25 秒常常不夠
    → 這幾支放寬到 70 秒（按鈕照樣顯示處理中）；逾時的話後端其實多半已經做完，同步／推單都是冪等、再按一次沒關係 */
 const API_SLOW_ACTIONS=['factorySync','factoryPushOrder','factoryUnlinkedOrders','factoryLinkExisting','factoryConsignSync','getFactoryConsignDealers','factoryPing'];
+
+/* ═══ 2026-12-10 階段 3 第 1 步：廠務模式（Molly：報價做進廠務，報價系統只留查舊單）══════════════
+   從廠務 APP 開這一頁時網址帶 ?fx=sbx（沙盒）或 ?fx=prod（正式），用的是同一個分頁裡廠務的登入（sessionStorage np_sess）。
+   報價單、自訂報價單的讀寫改走廠務後端（qs* 動作，回傳格式照這邊的 Apps Script，表單計算不用改）；
+   產生 PDF／Word 仍由 Apps Script 產生，但整張單由廠務帶過去；其他功能照舊走報價系統。
+   報價單存檔後順手建「訂單追蹤」的動作在廠務模式不做（訂單由廠務「轉成訂單」建立）。 */
+const FX_MODE = (function(){
+  try{
+    const m = location.search.match(/[?&]fx=(sbx|prod)(?:&|$)/); if(!m) return null;
+    let s = null; try{ s = JSON.parse(sessionStorage.getItem('np_sess') || 'null'); }catch(e){}
+    return { env: m[1], token: s && s.t || '', user: s && s.u || '', role: s && s.r || '',
+      url: 'https://lzbkbzrhwbnajoxkbcle.supabase.co/functions/v1/' + (m[1] === 'sbx' ? 'factory-api-sbx' : 'factory-api') };
+  }catch(e){ return null; }
+})();
+function fxOn(){ return !!FX_MODE; }
+if(FX_MODE){ try{ BATCH_OK = false; }catch(e){} }
+if(FX_MODE){   // 頁面最上方標示：現在存的是廠務（沙盒／正式）
+  const _fxBar = function(){ try{ if(document.getElementById('fx-mode-bar')) return; const d = document.createElement('div'); d.id = 'fx-mode-bar';
+    d.style.cssText = 'position:sticky;top:0;z-index:9999;padding:6px 12px;font-size:13px;font-weight:600;text-align:center;color:#fff;background:' + (FX_MODE.env === 'sbx' ? '#b7791f' : '#1B4D2E');
+    d.textContent = '🏭 廠務模式（' + (FX_MODE.env === 'sbx' ? '沙盒測試資料' : '正式') + '）：報價單存進廠務系統' + (FX_MODE.token ? '｜廠務帳號 ' + FX_MODE.user : '｜⚠ 沒有廠務登入，請從廠務 APP 開');
+    document.body.insertBefore(d, document.body.firstChild); }catch(e){} };
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _fxBar); else _fxBar();
+}   // 廠務模式：讀取不合併成 batch（batch 只有 Apps Script 有）
+const FX_ROUTE = { getQuotes:'qsGetQuotes', getQuoteById:'qsGetQuoteById', createQuote:'qsCreateQuote', updateQuote:'qsUpdateQuote',
+  deleteQuote:'qsDeleteQuote', listCustomQuotes:'qsListCustomQuotes', saveCustomQuote:'qsSaveCustomQuote', deleteCustomQuote:'qsDeleteCustomQuote' };
+const FX_BLOCK = { factoryPushOrder:'廠務模式：請回廠務 APP 用「轉成訂單」', replaceQuote:'廠務模式不支援「取代舊單」',
+  updateOrderStatus:'廠務模式：訂單進度請在廠務 APP 更新', syncCalendarNow:'廠務模式：行事曆同步請在報價系統原頁面操作' };
+async function fxPost(body){
+  if(!FX_MODE.token) throw new Error('沒有廠務登入：請從廠務 APP 的「報價單」分頁開啟');
+  const ctrl = new AbortController(); const timer = setTimeout(()=>ctrl.abort(), 30000);
+  let res;
+  try{ res = await fetch(FX_MODE.url, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(Object.assign({}, body, { token: FX_MODE.token })), signal: ctrl.signal }); }
+  catch(e){ clearTimeout(timer); throw new Error(e && e.name === 'AbortError' ? '廠務後台逾時，請先重新整理列表確認有沒有存到，不要直接再按一次' : '無法連線到廠務後台'); }
+  clearTimeout(timer);
+  let d; try{ d = JSON.parse(await res.text()); }catch(e){ throw new Error('廠務後台回應異常'); }
+  if(d && d.ok === false && d.error === 'SESSION_EXPIRED') throw new Error('廠務登入已過期，請回廠務 APP 重新登入後再開這一頁');
+  return d;
+}
+async function fxRoute(payload){
+  const a = payload.action;
+  if(a === 'batch') return undefined;                     // 廠務模式不合併（BATCH_OK 已關），保險起見照舊
+  if(FX_BLOCK[a]) return { ok:false, error: FX_BLOCK[a] };
+  if(FX_ROUTE[a]){
+    const b = Object.assign({}, payload); delete b.token; b.action = FX_ROUTE[a];
+    const d = await fxPost(b);
+    if(!rcIsRead(a)) rcClear();
+    return d;
+  }
+  if(a === 'generateQuoteDocument'){                      // 整張單從廠務讀出來 → Apps Script 只負責產生文件 → 連結寫回廠務
+    const g = await fxPost({ action:'qsGetQuoteById', quoteNo: payload.quoteNo });
+    if(!g || !g.ok) return g || { ok:false, error:'讀不到報價單' };
+    const q = g.quote;
+    const gen = await fxGasCall({ action:'generateQuoteDocument', token:AUTH_TOKEN, quoteNo: payload.quoteNo, overwrite: payload.overwrite, quote: q, prevPdfUrl: q.pdfUrl || '', prevDocUrl: q.docUrl || '' });
+    if(gen && gen.ok){
+      const u = await fxPost({ action:'qsUpdateQuote', quoteNo: payload.quoteNo, quote:{ pdfUrl: gen.pdfUrl, docUrl: gen.docUrl } });
+      if(!u || !u.ok) toast('⚠ 文件已產生，但連結沒寫回廠務：' + ((u && u.error) || ''), 'err');
+    }
+    rcClear();
+    return gen;
+  }
+  return undefined;                                       // 其他照舊走報價系統
+}
+let fxGasCall = (p)=>apiCall(Object.assign({}, p, { __fxGas: true }));   // 指到原本打 Apps Script 的路（apiCall 內部），避免 generateQuoteDocument 又被廠務模式攔回來
 async function apiCall(payload){
+  if(FX_MODE && payload && payload.action && !payload.__fxGas){ const fr = await fxRoute(payload); if(fr !== undefined) return fr; }
   const ctrl = new AbortController();
   const timer = setTimeout(()=>ctrl.abort(), (payload && API_SLOW_ACTIONS.indexOf(payload.action)>=0) ? 70000 : 25000);   // 25 秒逾時，避免按鈕永久卡住
   let res;
@@ -712,6 +776,7 @@ async function rqRun(oldNo, newNo, isCustom){
    不會平白多出一堆空的訂單追蹤紀錄。訂金／尾款金額算法跟 05_orders.js 的 openOrdEdit 自動帶入
    完全同一套（ordPayFromQuote 優先讀報價單條款上的實際金額，讀不出來才退回客戶主檔的訂金比例）。 */
 async function maybeCreateOrderProgressOnSave(quoteNo, quote){
+  if(fxOn()) return;   // 廠務模式：訂單由廠務「轉成訂單」建立，這裡不建訂單追蹤
   const depDate=(document.getElementById('f-ord-depdate')?.value||'').trim();
   const lot=(document.getElementById('f-ord-lot')?.value||'').trim();
   const note=(document.getElementById('f-ord-note')?.value||'').trim();
@@ -759,6 +824,7 @@ async function maybeCreateOrderProgressOnSave(quoteNo, quote){
      所以這裡只要不把 deposit_amt/final_amt 放進 fields 就不會被改。
    - 金額其實沒變就不打後端（用快取 getOrderStatusList 比對，省一次呼叫）。 */
 async function maybeSyncOrderProgressOnEdit(quoteNo, quote){
+  if(fxOn()) return;   // 廠務模式：金額改在廠務訂單同步（轉成訂單時帶過去）
   const gt=Math.round(parseFloat(quote.grandTotal)||0);
   if(gt<=0 || typeof readCall!=='function') return;
   try{

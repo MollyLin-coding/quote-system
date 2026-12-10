@@ -283,7 +283,7 @@ async function cxAfterSave(saved, ctx){
   const gt=Math.round((parseJsonSafe(saved.totals_json,{}).total)||0);
   const payDetail=cj.pay_detail||'';
   const isOwn=(typeof isOwner==='function')&&isOwner();
-  if(!qo){
+  if(!qo && !(typeof fxOn==='function' && fxOn())){   // 廠務模式不建報價系統的訂單追蹤
     if(ctx.wasNew){
       // 新單：三格（訂金日期／客戶批號／備註）有填才建進度；預計出貨日一併帶進去
       const depDate=cxVal('c-ord-depdate'), lot=cxVal('c-ord-lot'), note=cxVal('c-ord-note');
