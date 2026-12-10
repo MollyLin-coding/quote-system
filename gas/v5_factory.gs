@@ -1895,3 +1895,131 @@ function handleReplaceVerifyForm_(params) {
   try { logChange_('replaceVerifyForm', no, { new_id: saved.id, old_id: target.id, fell_back: fellBack }); } catch (e) {}
   return { ok: true, id: saved.id, replaced: true, old_id: target.id, fell_back: fellBack };
 }
+
+// ===================================================================
+// v10_stage2.gs — 2026-12-10 報價系統併入廠務｜階段 2：訂單追蹤（金流、發票、交貨紀錄）併進廠務訂單
+// action: factoryStage2Migrate {apply?:'1', creates?:'報價單號,報價單號'}
+//   沒帶 apply ＝只試算（廠務 extStage2Apply apply=false，不寫任何東西），回每張單（客戶名＋Lot）要改什麼。
+//   帶 apply='1' ＝真的寫：廠務訂單欄位、發票表、交貨紀錄表；報價系統這邊只改 C 組 12 張的狀態、拿掉過期連結。
+// Molly 12/10 決定：合併規則照設計書；日光貳叁先不動；福寶寶維持純報價；昭和浪漫不搬；酒旺／湧金補建（只記金流）。
+// 金額換算一律沿用 fxBuildOrderPayload_（運費拆開、未稅顯示換算、訂金尾款規則），不另寫一套。
+// ===================================================================
+
+// 不搬、拿掉連結（日光貳叁 20261021-02 先不動，所以不在這裡也不在搬移清單）
+var S2_DROP_LINKS = { '20260909-03': '福寶寶：維持純報價', '20260915-02': '昭和浪漫：不搬', '20260918-01': '酒肉朋友 Lot 2 舊版（已刪除）', '20260923-03': '好野吧 Lot 35 舊版（已刪除）' };
+var S2_HOLD = { '20261021-02': '日光貳叁：Molly 再確認', '20261021-01': '日光貳叁 Lot 1 寄售：Molly 再確認', '20261019-01': '日光貳叁 Lot 2 公版：Molly 再確認',
+  '20260727-01': '日光貳叁 Lot 1 公版：Molly 再確認', '20260817-02': '滿枝枒-華山 Lot 1：Molly 再確認', '20260724-01': '滿枝枒：Molly 再確認' };   // 12/10 Molly：日光相關先不動
+// 4 張暫緩舊單＋島羽 11 月月結：照對照表連
+var S2_EXTRA_LINKS = { '20260701-01': '260704-002', '20260729-01': '260704-003', '20260806-01': '260905-001', '20260909-02': '260719-001', '20261203-01': '261203-003' };
+// 第六節 C 組（Molly 12/10 照建議）：報價系統停在「報價中」→ 改成
+var S2_STATUS_FIX = { '20261031-01': 'paid', '20261102-01': 'paid', '20261106-02': 'paid', '20261109-03': 'paid',
+  '20261020-01': 'deposit', '20261020-02': 'deposit', '20261201-01': 'deposit',
+  '20261201-02': 'production', '20261202-02': 'production',
+  '20261106-01': 'shipped', '20261202-01': 'shipped', '20261204-01': 'shipped' };
+var S2_CREATE_DEFAULT = ['20260623-01', '20260715-02', '20260728-03'];   // 酒旺 6 月宴會（兩列同金額，試算時看哪張還在）、湧金啤酒廠
+
+function s2Iso_(v) {
+  if (v === '' || v == null) return '';
+  if (Object.prototype.toString.call(v) === '[object Date]') return Utilities.formatDate(v, 'Asia/Taipei', 'yyyy-MM-dd');
+  var s = String(v).trim(); var m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : s;
+}
+function s2Put_(f, k, v) { if (v === '' || v == null) return; f[k] = String(v); }   // 報價系統這邊空白＝不動廠務的
+
+function s2Build_(quoteNo, orderNo, map, invAll, shipAll, extra) {
+  var q = handleGetQuoteById_({ quoteNo: quoteNo });
+  if (!q || !q.ok) return { error: '找不到報價單 ' + quoteNo };
+  var quote = q.quote, os = fxOrderStatusOf_(quoteNo);
+  if (String(quote.status) === '已刪除') return { error: '報價單已刪除', quote: quote };
+  var p = fxBuildOrderPayload_(quote, os, map);
+  var f = {};
+  s2Put_(f, 'total', p.total);
+  s2Put_(f, 'balance', p.balance);
+  if (Number(p.shipFee) > 0) { f.ship_fee = String(p.shipFee); f.ship_fee_payer = FX_PAYER_CLIENT; }
+  s2Put_(f, 'deposit_amount', p.depositAmount);
+  s2Put_(f, 'deposit_paid_date', s2Iso_(p.depositPaidDate));
+  s2Put_(f, 'final_amount', p.finalAmount);
+  s2Put_(f, 'final_due_date', s2Iso_(p.finalDueDate));
+  s2Put_(f, 'final_paid_date', s2Iso_(p.finalPaidDate));
+  s2Put_(f, 'actual_delivery_date', s2Iso_(os && os.ship_date_actual));
+  s2Put_(f, 'invoice_last5', os && os.invoice_last5);
+  var st = S2_STATUS_FIX[quoteNo] || (os && os.status) || '';
+  s2Put_(f, 'cash_status', st);
+  s2Put_(f, 'closed_at', s2Iso_(os && os.closed_at));
+  s2Put_(f, 'cust_lot', os && os.cust_lot);
+  if (extra) f.qs_quote_no = quoteNo;
+  // 發票：多張發票表＋訂單追蹤上的發票欄（同號碼只算一次）
+  var invs = [], seen = {};
+  invAll.filter(function (r) { return String(r.quote_no) === quoteNo; }).forEach(function (r) {
+    seen[String(r.invoice_no || '') + '|' + String(r.invoice_last5 || '')] = 1;
+    invs.push({ id: String(r.id), seq: String(r.seq || ''), invoiceNo: String(r.invoice_no || ''), invoiceDate: s2Iso_(r.invoice_date), last5: String(r.invoice_last5 || ''),
+      detail: String(r.invoice_detail || ''), photos: String(r.photos || ''), note: String(r.note || '') });
+  });
+  if (os && (String(os.invoice_no || '').trim() || String(os.invoice_date || '').trim() || String(os.invoice_last5 || '').trim())) {
+    var k = String(os.invoice_no || '') + '|' + String(os.invoice_last5 || '');
+    if (!seen[k]) invs.push({ id: 'OS-' + quoteNo, seq: String(invs.length + 1), invoiceNo: String(os.invoice_no || ''), invoiceDate: s2Iso_(os.invoice_date), last5: String(os.invoice_last5 || ''),
+      detail: String(os.invoice_detail || ''), photos: String(os.invoice_photos || ''), note: '報價系統訂單追蹤的發票欄' });
+  }
+  // 交貨紀錄：報價系統出貨表（驗收單那幾趟）；[FX:…] 開頭的是從廠務抄回來的鏡像，不再送回去
+  var dels = shipAll.filter(function (r) { return String(r.quote_no) === quoteNo && String(r.note || '').indexOf('[FX:') !== 0; }).map(function (r) {
+    return { id: String(r.id), seq: String(r.seq || ''), dateEst: s2Iso_(r.ship_date_est), dateActual: s2Iso_(r.ship_date_actual), amount: String(r.amount === '' || r.amount == null ? '' : r.amount),
+      invoiceNo: String(r.invoice_no || ''), last5: String(r.invoice_last5 || ''), note: String(r.note || ''), src: '報價系統出貨表' };
+  });
+  var lot = fxQuoteLot_(quote);
+  return { item: { orderNo: orderNo, quoteNo: quoteNo, fields: f, invoices: invs, deliveries: dels },
+    label: String(quote.clientName || '') + (lot ? ' Lot ' + lot : '') + (os && os.cust_lot ? '（客戶批號 ' + os.cust_lot + '）' : ''), quote: quote, os: os, payload: p };
+}
+
+function handleFactoryStage2Migrate_(params) {
+  if (!fxConfigured_()) return { ok: false, error: '廠務連結尚未設定' };
+  var apply = String(params.apply || '') === '1';
+  var creates = String(params.creates || '').trim() ? String(params.creates).split(',').map(function (s) { return s.trim(); }).filter(String) : (apply ? [] : S2_CREATE_DEFAULT);
+  var map = fxMapAll_();
+  var invAll = v2ReadAll_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS), shipAll = v2ReadAll_(SHEET_ORDER_SHIPMENTS, ORDER_SHIP_HEADERS);
+  var items = [], labels = {}, skipped = [];
+  var linked = {};
+  fxLinksAll_().forEach(function (l) {
+    var qn = String(l.quote_no), fo = String(l.factory_order_no || '').trim();
+    if (!fo) return;
+    if (S2_DROP_LINKS[qn]) { skipped.push(qn + '：' + S2_DROP_LINKS[qn] + '（拿掉連結 ' + fo + '）'); return; }
+    if (S2_HOLD[qn]) { skipped.push(qn + '：' + S2_HOLD[qn] + '（不動）'); return; }
+    if (String(l.factory_status || '') === '廠務已刪除') { skipped.push(qn + '：廠務單 ' + fo + ' 已刪除（不動，請看清單）'); return; }
+    linked[qn] = fo;
+  });
+  Object.keys(S2_EXTRA_LINKS).forEach(function (qn) { if (!linked[qn]) linked[qn] = { extra: S2_EXTRA_LINKS[qn] }; });
+  Object.keys(linked).forEach(function (qn) {
+    var v = linked[qn], extra = typeof v === 'object';
+    var b = s2Build_(qn, extra ? v.extra : v, map, invAll, shipAll, extra);
+    if (b.error) { skipped.push(qn + '：' + b.error); return; }
+    items.push(b.item); labels[b.item.orderNo] = b.label;
+  });
+  creates.forEach(function (qn) {
+    var b = s2Build_(qn, '', map, invAll, shipAll, true);
+    if (b.error) { skipped.push(qn + '（補建）：' + b.error); return; }
+    var qd = s2Iso_(b.quote.quoteDate || b.quote.createdAt || '').replace(/-/g, '');
+    b.item.orderNo = qd.slice(2, 8) + '-';
+    var its = JSON.parse(b.payload.items || '[]').map(function (it) { it.status = '完成'; return it; });
+    b.item.create = { client: b.payload.client, orderType: b.payload.orderType, deliveryDate: s2Iso_(b.payload.actualDeliveryDate || b.payload.deliveryDate),
+      items: JSON.stringify(its), status: '已完成', pm: b.payload.pm, note: b.payload.orderNote + '｜階段 2 補建：只記金流，不扣庫存（Molly 12/10）' };
+    items.push(b.item); labels['補建 ' + qn] = b.label;
+  });
+  var r = fxCall_('extStage2Apply', { items: JSON.stringify(items), apply: apply ? 'true' : 'false', operator: fxCreatorName_() });
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || '廠務沒有回應', skipped: skipped };
+  var out = (r.report || []).map(function (x) {
+    var lab = labels[x.orderNo] || labels['補建 ' + x.quoteNo] || '';
+    return { label: lab, quoteNo: x.quoteNo, orderNo: x.orderNo, created: !!x.created, error: x.error || '', changes: x.changes || [], invoices: x.invoices || 0, deliveries: x.deliveries || 0 };
+  });
+  if (apply) {
+    out.forEach(function (x) {
+      if (x.error) return;
+      if (S2_STATUS_FIX[x.quoteNo]) handleUpdateOrderStatus_({ quote_no: x.quoteNo, fields: { status: S2_STATUS_FIX[x.quoteNo] } });
+      if (x.created || S2_EXTRA_LINKS[x.quoteNo]) fxLinkUpsert_(x.quoteNo, { factory_order_no: x.orderNo, source: '階段2', note: '階段 2 合併（Molly 12/10）' });
+    });
+    Object.keys(S2_DROP_LINKS).forEach(function (qn) {
+      if (v2FindRow_(SHEET_FACTORY_LINKS, FACTORY_LINK_HEADERS, 'quote_no', qn) === -1) return;
+      fxLinkUpsert_(qn, { factory_order_no: '', factory_status: '階段2解除連結', note: S2_DROP_LINKS[qn] });
+    });
+    try { logChange_('factoryStage2Migrate', 'stage2', { orders: out.length, skipped: skipped.length }); } catch (e) {}
+  }
+  return { ok: true, apply: apply, report: out, skipped: skipped };
+}

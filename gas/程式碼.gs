@@ -133,7 +133,8 @@ var OWNER_ONLY_ACTIONS_ = [
   'generateContract', 'setContractTemplate',   // 2026-09-15 合約產生（v6_contract.gs）
   // 2026-09-23 複檢：廠務連結的寫入動作（推單／同步／對照表／設定／手動連結／重算訂單追蹤／寄售同步）只有老闆帳號能按
   'factoryPushOrder', 'factorySync', 'saveFactoryMap', 'factorySetup', 'factorySetupTrigger', 'factoryLinkExisting', 'resyncOrderStatusFromQuotes', 'factoryConsignSync',
-  'factoryImportOne', 'replaceQuote', 'syncFactoryMasters', // 2026-12-09 階段 1b 從廠務主檔同步（v9_masters.gs）／2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
+  'factoryImportOne', 'replaceQuote', 'syncFactoryMasters', 'factoryStage2Migrate', // 2026-12-10 階段 2 搬移（v5_factory.gs 末段）
+  // 2026-12-09 階段 1b 從廠務主檔同步（v9_masters.gs）／2026-12-01 報價系統複檢：廠務提醒清單「建立報價單」、取代舊單（v5_factory.gs）
 ];
 
 // ===================================================================
@@ -586,6 +587,9 @@ function handleRequest_(e) {
       case 'factoryPing':
         requireAuth_(params);
         return jsonResponse_(handleFactoryPing_());
+      case 'factoryStage2Migrate':   // 2026-12-10 階段 2：訂單追蹤併入廠務（不帶 apply＝只試算）
+        requireAuth_(params);
+        return jsonResponse_(handleFactoryStage2Migrate_(params));
       case 'factoryPushOrder':
         requireAuth_(params);
         return jsonResponse_(handleFactoryPushOrder_(params));
