@@ -149,8 +149,8 @@ if(FX_MODE){   // 頁面最上方標示：現在存的是廠務（沙盒／正�
 }   // 廠務模式：讀取不合併成 batch（batch 只有 Apps Script 有）
 const FX_ROUTE = { getQuotes:'qsGetQuotes', getQuoteById:'qsGetQuoteById', createQuote:'qsCreateQuote', updateQuote:'qsUpdateQuote',
   deleteQuote:'qsDeleteQuote', listCustomQuotes:'qsListCustomQuotes', saveCustomQuote:'qsSaveCustomQuote', deleteCustomQuote:'qsDeleteCustomQuote' };
-// 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報紀錄改存廠務（FX_VF_ON：沙盒先開，正式上線時一起打開）
-const FX_VF_ON = !!(FX_MODE && (FX_MODE.env === 'sbx'));
+// 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報紀錄改存廠務（12/11 10:4x 正式上線，沙盒、正式都走廠務）
+const FX_VF_ON = !!FX_MODE;
 const FX_ROUTE_VF = {
   listVerifyForms:'qsListVerifyForms', saveVerifyForm:'qsSaveVerifyForm', replaceVerifyForm:'qsReplaceVerifyForm', deleteVerifyForm:'qsDeleteVerifyForm',
   getVerifications:'qsGetVerifications', updateVerificationStatus:'qsUpdateVerificationStatus', addVerification:'qsAddVerification', deleteVerification:'qsDeleteVerification' };
