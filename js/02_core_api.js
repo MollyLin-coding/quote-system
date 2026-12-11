@@ -149,8 +149,14 @@ if(FX_MODE){   // 頁面最上方標示：現在存的是廠務（沙盒／正�
 }   // 廠務模式：讀取不合併成 batch（batch 只有 Apps Script 有）
 const FX_ROUTE = { getQuotes:'qsGetQuotes', getQuoteById:'qsGetQuoteById', createQuote:'qsCreateQuote', updateQuote:'qsUpdateQuote',
   deleteQuote:'qsDeleteQuote', listCustomQuotes:'qsListCustomQuotes', saveCustomQuote:'qsSaveCustomQuote', deleteCustomQuote:'qsDeleteCustomQuote' };
+// 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報紀錄改存廠務（FX_VF_ON：沙盒先開，正式上線時一起打開）
+const FX_VF_ON = !!(FX_MODE && (FX_MODE.env === 'sbx'));
+const FX_ROUTE_VF = {
+  listVerifyForms:'qsListVerifyForms', saveVerifyForm:'qsSaveVerifyForm', replaceVerifyForm:'qsReplaceVerifyForm', deleteVerifyForm:'qsDeleteVerifyForm',
+  getVerifications:'qsGetVerifications', updateVerificationStatus:'qsUpdateVerificationStatus', addVerification:'qsAddVerification', deleteVerification:'qsDeleteVerification' };
 const FX_BLOCK = { factoryPushOrder:'廠務模式：請回廠務 APP 用「轉成訂單」', replaceQuote:'廠務模式不支援「取代舊單」',
-  updateOrderStatus:'廠務模式：訂單進度請在廠務 APP 更新', syncCalendarNow:'廠務模式：行事曆同步請在報價系統原頁面操作' };
+  updateOrderStatus:'廠務模式：訂單進度請在廠務 APP 更新', syncCalendarNow:'廠務模式：行事曆同步請在報價系統原頁面操作',
+  addShipment:'廠務模式：出貨請在廠務 APP 登記', updateShipment:'廠務模式：出貨請在廠務 APP 修改', deleteShipment:'廠務模式：出貨請在廠務 APP 修改' };
 async function fxPost(body){
   if(!FX_MODE.token) throw new Error('沒有廠務登入：請從廠務 APP 的「報價單」分頁開啟');
   const ctrl = new AbortController(); const timer = setTimeout(()=>ctrl.abort(), 30000);
@@ -166,8 +172,9 @@ async function fxRoute(payload){
   const a = payload.action;
   if(a === 'batch') return undefined;                     // 廠務模式不合併（BATCH_OK 已關），保險起見照舊
   if(FX_BLOCK[a]) return { ok:false, error: FX_BLOCK[a] };
-  if(FX_ROUTE[a]){
-    const b = Object.assign({}, payload); delete b.token; b.action = FX_ROUTE[a];
+  const _to = FX_ROUTE[a] || (FX_VF_ON ? FX_ROUTE_VF[a] : '');
+  if(_to){
+    const b = Object.assign({}, payload); delete b.token; b.action = _to;
     const d = await fxPost(b);
     if(!rcIsRead(a)) rcClear();
     return d;
@@ -185,6 +192,25 @@ async function fxRoute(payload){
     return gen;
   }
   return undefined;                                       // 其他照舊走報價系統
+}
+/* 2026-12-11 階段 3 第 2 步：從廠務出貨開驗收單（?fx=…&vfo=訂單編號&vfs=第幾次出貨）
+   廠務先算好這次出貨對到報價單的哪幾列（verifyShipPrefill），這裡打開驗收單並帶入數量、配送日期、第幾次出貨。只做一次。 */
+if(FX_MODE){
+  (function(){
+    let _q=null; try{ _q=new URLSearchParams(location.search); }catch(e){}
+    const vfo=_q?String(_q.get('vfo')||''):'', vfs=_q?parseInt(_q.get('vfs')||'0',10):0;
+    if(!vfo || !vfs) return;
+    let tries=0;
+    const go=async function(){
+      if(!AUTH_TOKEN || typeof openVerifyForm!=='function'){ if(++tries<240) setTimeout(go, 500); return; }
+      try{
+        const r=await fxPost({ action:'verifyShipPrefill', orderNo:vfo, seq:vfs });
+        if(!r || !r.ok){ toast('開驗收單失敗：'+((r&&r.error)||'讀不到這次出貨'),'err'); return; }
+        await openVerifyForm(r.quoteNo, { fromShip:{ items:r.items, date:r.date, seq:r.seq, missing:r.missing||[] } });
+      }catch(e){ toast(e.message||'開驗收單失敗','err'); }
+    };
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', ()=>setTimeout(go, 300)); else setTimeout(go, 300);
+  })();
 }
 let fxGasCall = (p)=>apiCall(Object.assign({}, p, { __fxGas: true }));   // 指到原本打 Apps Script 的路（apiCall 內部），避免 generateQuoteDocument 又被廠務模式攔回來
 async function apiCall(payload){

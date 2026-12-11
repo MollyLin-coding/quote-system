@@ -87,6 +87,7 @@ async function openVerifyForm(no, opts){
   if(!no) return;
   VF_EDIT_ID=null;
   const _so=(opts&&opts.storageOut)||null;
+  const _fs=(opts&&opts.fromShip)||null;   // 2026-12-11 從廠務出貨開：帶入這次出貨的數量、配送日期、第幾次出貨
   try{
     toast('讀取訂單資料…','ok');
     // 走讀取快取：留底那份登入後就預抓好了，通常 0 秒；報價單本身 90 秒內開過也 0 秒
@@ -193,8 +194,29 @@ async function openVerifyForm(no, opts){
       if(_lots.length===1 && !_hdrLot) _hdrLot=_lots[0].replace(/^lot\s*/i,'');   // 抬頭客戶批號沿用同一個 Lot（去掉 Lot 字樣，跟既有填法一致）
       if(_left.length) toast(`⚠ 有 ${_left.length} 款寄倉品項在報價單 ${no} 找不到對應品項（${_left.map(x=>x.name).join('、')}），這幾款不會印在驗收單上，請回寄倉頁單獨登記`,'err');
     }
+    if(_fs && Array.isArray(_fs.items)){
+      const _nm=v=>String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,''), _vl=v=>_nm(v).replace(/ml$/,'');
+      const _left=_fs.items.map(it=>Object.assign({}, it));
+      VERIFY_DATA.rows.forEach(r=>{
+        let i=_left.findIndex(it=>_nm(it.name)===_nm(r.name) && _vl(it.vol)===_vl(r.vol));
+        if(i<0) i=_left.findIndex(it=>_nm(it.name)===_nm(r.name));
+        if(i<0){ r.thisShip=0; return; }
+        const it=_left.splice(i,1)[0];
+        r.thisShip=parseFloat(it.qty)||0;
+        if(it.lot && !String(r.lot||'').trim()) r.lot=String(it.lot);
+      });
+      if(_left.length || (_fs.missing&&_fs.missing.length)) toast(`⚠ 這次出貨有 ${_left.length+((_fs.missing||[]).length)} 款在報價單 ${no} 找不到對應品項（${_left.map(x=>x.name).concat(_fs.missing||[]).join('、')}），不會印在驗收單上，請核對`,'err');
+    }
     buildVerifyModal(_hdrLot);
     document.getElementById('vf-overlay').style.display='flex';
+    if(_fs){
+      try{
+        const _sd=document.getElementById('vf-shipdate'); if(_sd && _fs.date) _sd.value=String(_fs.date).slice(0,10);
+        const _sq=document.getElementById('vf-shipseq'); if(_sq && _fs.seq) _sq.value=_fs.seq;
+        recalcVerify();
+        toast(`已帶入廠務第 ${_fs.seq} 次出貨的數量與配送日期，確認後按「產生」`,'ok');
+      }catch(_){}
+    }
     if(_so){
       try{
         const _on=document.getElementById('vf-st-on'); if(_on) _on.checked=true;

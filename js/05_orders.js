@@ -743,6 +743,7 @@ function vfRemainOf(rows){
 }
 async function ordSyncShippedFromVerify(d){
   try{
+    if(typeof fxOn==='function' && fxOn()) return;   // 2026-12-11 廠務模式：出貨、訂單進度都在廠務記，這裡不再另記一筆
     if(!d || !d.no || !d.shipDate || !AUTH_TOKEN) return;
     const remain=vfRemainOf(d.rows);
     if(remain===null || remain>0) return;                     // 還沒出完 → 主線不動
@@ -993,6 +994,7 @@ function shpLotOf(sp){
 }
 async function shpSyncFromVerify(d){
   try{
+    if(typeof fxOn==='function' && fxOn()) return;   // 2026-12-11 廠務模式：出貨、訂單進度都在廠務記，這裡不再另記一筆
     if(!d || !d.no || !d.shipDate) return;
     const tag=shpVfTag(d.no, d.shipSeq||1);
     // 通常這張單的分批資料早就在讀取快取裡（prefetchCommon／loadShipmentBadges 已經抓過），
