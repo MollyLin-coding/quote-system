@@ -212,8 +212,8 @@ function buildTodayDigest_(opts) {
 
   /* C. 出貨逾 7 天未掃碼回報（沿用驗收管理「未回報催單」既有邏輯與門檻） */
   try {
-    var forms = handleListVerifyForms_({ filters: {} }) || {};
-    var reps = handleGetVerifications_({ filters: {} }) || {};
+    var forms = verifyFxForward_('listVerifyForms', { filters: {} }) || {};   // v121 改讀廠務（驗收單資料只留廠務一份）
+    var reps = verifyFxForward_('getVerifications', { filters: {} }) || {};
     var shipped = {};
     var fSum = forms.summary || {};
     Object.keys(fSum).forEach(function (no) {

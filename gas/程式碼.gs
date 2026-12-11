@@ -830,23 +830,23 @@ function handleRequest_(e) {
         return jsonResponse_(handleSubmitVerification_(params));
       case 'getVerifications':
         requireAuth_(params);
-        return jsonResponse_(handleGetVerifications_(params));
+        return jsonResponse_(verifyFxForward_('getVerifications', params));   // v121 改讀寫廠務（原 handleGetVerifications_ 留著不用）
       case 'updateVerificationStatus':
         requireAuth_(params);
-        return jsonResponse_(handleUpdateVerificationStatus_(params));
+        return jsonResponse_(verifyFxForward_('updateVerificationStatus', params));   // v121 改讀寫廠務（原 handleUpdateVerificationStatus_ 留著不用）
       case 'addVerification':
         requireAuth_(params);
-        return jsonResponse_(handleAddVerification_(params));
+        return jsonResponse_(verifyFxForward_('addVerification', params));   // v121 改讀寫廠務（原 handleAddVerification_ 留著不用）
 
       case 'saveVerifyForm':
         requireAuth_(params);
-        return jsonResponse_(handleSaveVerifyForm_(params));
+        return jsonResponse_(verifyFxForward_('saveVerifyForm', params));   // v121 改讀寫廠務（原 handleSaveVerifyForm_ 留著不用）
       case 'replaceVerifyForm': // 2026-12-01 驗收單取代：存新、刪舊一次做完（v5_factory.gs）
         requireAuth_(params);
-        return jsonResponse_(handleReplaceVerifyForm_(params));
+        return jsonResponse_(verifyFxForward_('replaceVerifyForm', params));   // v121 改讀寫廠務（原 handleReplaceVerifyForm_ 留著不用）
       case 'listVerifyForms':
         requireAuth_(params);
-        return jsonResponse_(handleListVerifyForms_(params));
+        return jsonResponse_(verifyFxForward_('listVerifyForms', params));   // v121 改讀寫廠務（原 handleListVerifyForms_ 留著不用）
       case 'setupWeeklyBackup':
         requireAuth_(params);
         return jsonResponse_(handleSetupWeeklyBackup_(params));

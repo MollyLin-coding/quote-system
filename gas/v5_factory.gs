@@ -2040,8 +2040,8 @@ function qsOrdQuoteOfRow_(sheet, headers, id) {
 }
 // 2026-12-10 階段 3 第 1 步：報價單改在廠務 APP 開單、改單、轉訂單（報價系統只留查舊單），這裡的新增／修改／刪除一律擋下，避免兩邊各發一個單號
 var QS_QUOTE_LOCK_ACTIONS = ['createQuote', 'updateQuote', 'deleteQuote', 'saveCustomQuote', 'deleteCustomQuote', 'replaceQuote', 'factoryImportOne', 'factoryPushOrder',
-  // 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報改存廠務
-  'saveVerifyForm', 'replaceVerifyForm', 'deleteVerifyForm', 'addVerification', 'updateVerificationStatus', 'deleteVerification'];
+  // 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報改存廠務；v121（12/11 誠品寄售驗收單存不了）：存檔／讀取改經轉接寫進廠務（verifyFxForward_），只有刪除仍擋（到廠務刪）
+  'deleteVerifyForm', 'deleteVerification'];
 var QS_QUOTE_LOCK_MSG = '報價單已改在廠務 APP 開單、改單（2026-12-10 起），報價系統只能查看舊單。請到廠務 APP「報價單」分頁操作。';
 var QS_VERIFY_LOCK_MSG = '驗收單已改在廠務 APP 開（2026-12-11 起）：在訂單的出貨紀錄按「🧾 驗收單」，或從廠務「報價單」分頁打開表單。報價系統只能查看舊的驗收單。';
 function qsOrdLockCheck_(action, params) {
@@ -2054,4 +2054,17 @@ function qsOrdLockCheck_(action, params) {
   else if (action === 'updateInvoice' || action === 'deleteInvoice') q = qsOrdQuoteOfRow_(SHEET_ORDER_INVOICES, ORDER_INV_HEADERS, p.id);
   else return '';
   return qsOrdLockedQuote_(q) ? QS_ORD_LOCK_MSG : '';
+}
+
+
+/* v121（2026-12-11）：誠品寄售驗收單在報價系統一般頁面存不了（v120 把留底存檔擋掉，但寄售單在廠務沒有入口）。
+   根本做法：報價系統一般頁面的驗收單留底／客戶回報，讀寫都經轉接直接用廠務那份（跟廠務模式同一份資料），不再寫試算表。
+   刪除不轉（QS_QUOTE_LOCK_ACTIONS 仍擋），到廠務 APP 刪。 */
+var QS_VERIFY_FX_OPS = ['listVerifyForms', 'saveVerifyForm', 'replaceVerifyForm', 'getVerifications', 'updateVerificationStatus', 'addVerification'];
+function verifyFxForward_(action, params) {
+  var body = {};
+  Object.keys(params || {}).forEach(function (k) { if (k !== 'token' && k !== 'action') body[k] = params[k]; });
+  body.op = action;
+  body.qsUser = (typeof CURRENT_USER_ !== 'undefined' && CURRENT_USER_ && CURRENT_USER_.name) ? String(CURRENT_USER_.name) : '報價系統';
+  return fxCall_('extVerify', body);
 }
