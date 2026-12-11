@@ -856,9 +856,8 @@
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
               <div class="fl" style="flex:1;min-width:180px"><label>寄倉客戶</label>
                 <select class="fi" id="st-customer" onchange="stRender()"><option value="">全部客戶</option></select></div>
-              <button class="btn btn-gold" onclick="stOpenForm('in')"><i class="ti ti-plus"></i>登記入倉</button>
-              <button class="btn btn-dk" onclick="stOpenForm('out')" title="單款提領用這個；多款一起提請直接在下方庫存表填「本次提領」數量"><i class="ti ti-minus"></i>登記提領</button>
-              <button class="btn btn-dk" onclick="openMultiShip((document.getElementById('st-customer')||{}).value||'')" title="多張報價單一起出貨／提領，印成一張出貨驗收單"><i class="ti ti-truck"></i>合併出貨單</button>
+              <!-- 2026-12-11 階段 3 第 3 步：登記入倉／登記提領／合併出貨單 移到廠務 APP（成品庫存 → 客戶寄倉；出貨勾「入客戶寄倉」） -->
+              <span style="font-size:12px;color:var(--ink3);align-self:center">寄倉進出已改在廠務 APP（成品庫存 → 客戶寄倉，2026-12-11 起），報價系統只能查看</span>
               <button class="btn btn-dk" onclick="loadStorage(true)"><i class="ti ti-refresh"></i>重新整理</button>
             </div>
             <div id="st-form" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--bd);border-radius:8px">
@@ -1504,17 +1503,17 @@
 <script src="js/00_utils.js?v=20261126b"></script>
 <script src="js/01_quote_form.js?v=20261204a"></script>
 <script src="js/01b_quote_preview.js?v=20261204a"></script>
-<script src="js/02_core_api.js?v=20261211c"></script>
+<script src="js/02_core_api.js?v=20261211d"></script>
 <script src="js/03_quote_custom.js?v=20261208a"></script>
 <script src="js/04_company.js?v=20261209a"></script>
 <script src="js/05_orders.js?v=20261211a"></script>
 <script src="js/06_verify_mgmt.js?v=20261208b"></script>
 <script src="js/07_calendar.js?v=20261021d"></script>
 <script src="js/08_ownbrand.js?v=20261209a"></script>
-<script src="js/09_verify_form.js?v=20261211b"></script>
+<script src="js/09_verify_form.js?v=20261211c"></script>
 <script src="js/10_today.js?v=20261203b"></script>
 <script src="js/11_customers.js?v=20261209a"></script>
-<script src="js/12_storage.js?v=20261021d"></script>
+<script src="js/12_storage.js?v=20261211a"></script>
 <script src="js/13_factory.js?v=20261210a"></script>
 <script src="js/14_contract.js?v=20261021d"></script>
 <script src="js/15_pricesheet.js?v=20261204c"></script>
