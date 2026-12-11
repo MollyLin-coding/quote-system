@@ -9,6 +9,10 @@ let ST_MOVES=null, ST_DIR='in', ST_LOADING=false;
 if(typeof onCacheClear==='function') onCacheClear(function(){ ST_MOVES=null; });
 
 /* 進寄售管理頁時呼叫（initConsignPage 內）；force＝按「重新整理」 */
+/* 2026-12-11 階段 3 第 3 步：寄倉帳搬進廠務（storage_moves）。這裡只讀：讀取經 Apps Script 轉接（一般頁面）或直接讀廠務（廠務模式），寫入一律擋。 */
+const ST_READONLY = true;
+const ST_READONLY_MSG = '寄倉進出已改在廠務 APP（成品庫存 → 客戶寄倉，2026-12-11 起），報價系統只能查看';
+function stRO(){ if(ST_READONLY){ toast(ST_READONLY_MSG,'err'); return true; } return false; }
 async function loadStorage(force){
   if(ST_LOADING) return;
   if(ST_MOVES && !force){ stRender(); return; }
@@ -115,7 +119,7 @@ function stRender(){
       <td data-l="已入倉" style="text-align:right">${r.in.toLocaleString()}</td>
       <td data-l="已提領" style="text-align:right">${r.out.toLocaleString()}</td>
       <td data-l="剩餘" style="text-align:right"><strong style="color:${bal>0?'var(--ink)':'var(--hint)'}">${bal.toLocaleString()}</strong></td>
-      <td data-l="本次提領" style="text-align:right;white-space:nowrap">${bal>0?`<input type="number" class="fi st-pick-qty" data-i="${i}" min="0" max="${bal}" step="1" placeholder="0" style="width:84px;text-align:right;padding:5px 7px" oninput="stPickChange()">`:''}</td></tr>`;
+      <td data-l="本次提領" style="text-align:right;white-space:nowrap">${(bal>0&&!ST_READONLY)?`<input type="number" class="fi st-pick-qty" data-i="${i}" min="0" max="${bal}" step="1" placeholder="0" style="width:84px;text-align:right;padding:5px 7px" oninput="stPickChange()">`:''}</td></tr>`;
   }).join(''):'<tr><td colspan="8" class="rec-empty">尚無寄倉紀錄</td></tr>';
   stPickChange();
   const rows=(ST_MOVES||[]).filter(m=>!filter||stCusKey(m.customer)===stCusKey(filter))
@@ -141,12 +145,12 @@ function stRender(){
       <td data-l="數量" style="text-align:right">${(parseFloat(m.qty)||0).toLocaleString()}</td>
       <td data-l="單號">${escHtml(m.quote_no||'—')}</td>
       <td data-l="備註">${escHtml(m.note||'')}</td>
-      <td style="text-align:right"><button class="rec-act-btn" title="作廢這筆（登記錯了才用；紀錄會留著）" onclick="stDeleteMove('${escAttr(m.move_id)}')">作廢</button></td></tr>`;
+      <td style="text-align:right">${ST_READONLY?'':`<button class="rec-act-btn" title="作廢這筆（登記錯了才用；紀錄會留著）" onclick="stDeleteMove('${escAttr(m.move_id)}')">作廢</button>`}</td></tr>`;
   }).join(''):'<tr><td colspan="9" class="rec-empty">尚無寄倉紀錄</td></tr>';
   { const f=document.getElementById('st-form'); if(f && f.style.display!=='none' && ST_DIR==='out') stFillOutOptions(); }   // 提領表單開著：資料更新後酒款清單跟著重建
 }
 /* ---- 登記表單 ---- */
-function stOpenForm(dir){
+function stOpenForm(dir){ if(stRO()) return;
   ST_DIR=(dir==='out')?'out':'in';
   const box=document.getElementById('st-form'); if(!box) return;
   box.style.display='block';
@@ -247,7 +251,7 @@ function stPickChange(){
 function stPickClear(){ document.querySelectorAll('#st-inv-body .st-pick-qty').forEach(el=>{ el.value=''; }); const n=document.getElementById('st-pick-note'); if(n) n.value=''; stPickChange(); }
 let _stPickSaving=false;
 /* 只登記提領（不出驗收單） */
-async function stPickSave(){
+async function stPickSave(){ if(stRO()) return;
   if(_stPickSaving) return;
   const pk=stPicked(); if(!pk.length) return;
   const cus=stCusCanon(pk[0].row.customer);
@@ -342,7 +346,7 @@ function stSkuChange(){
   stPickBanner();
 }
 let _stSaving=false; btnBusy('st-f-save',false);
-async function stSaveMove(){
+async function stSaveMove(){ if(stRO()) return;
   if(_stSaving) return; _stSaving=true; btnBusy('st-f-save',true,'登記中…');
   try{
     const cus=(document.getElementById('st-f-cus').value||'').trim();
@@ -389,7 +393,7 @@ let _stDeleting=false;
 /* 2026-09-02 Molly 定案：其他使用者也可以登記與更正，但都要留底。
    所以這裡不再是老闆專用，也不再真的刪掉——改成「作廢」：那一列會留著（灰色刪除線），
    記下誰、什麼時候、為什麼作廢；餘額與彙總都不算它。要更正就作廢舊的、再登記一筆正確的。 */
-async function stDeleteMove(moveId){
+async function stDeleteMove(moveId){ if(stRO()) return;
   if(!moveId||_stDeleting) return;
   if(!confirm('把這筆寄倉紀錄作廢？\n\n紀錄不會消失，會留著並標示成「已作廢」（記錄是誰在什麼時候作廢的），只是不再計入庫存。\n要更正數量的話：先作廢這筆，再登記一筆正確的。')) return;
   const why=prompt('作廢原因（可留空）','登記錯誤');
@@ -490,7 +494,7 @@ function stActiveRowsByTag(no, srcTag){
        數量／方向／Lot 變了、這一行改成 0、或重複登記 → 舊紀錄「作廢」（留註記、不刪），需要的再補新的
        還沒登記過的 → 新增
      （取代 2026-09-01 的 __stReplace：那是「整批作廢再重寫」，只在從留底編輯時才會做，重新開一張同次數的驗收單就漏掉了。） */
-async function stSyncFromVerify(d, dir, srcTag){
+async function stSyncFromVerify(d, dir, srcTag){ if(ST_READONLY) return { ok:true, saved:[], skipped:[], voided:0, failed:0 };   // 2026-12-11 寄倉改在廠務出貨時記
   const moves=(d.rows||[])
     .map(r=>({ qty:parseFloat(r.thisShip)||0, name:r.name, vol:r.vol, lot:stLotFmt(String(r.lot||'').trim()||String(d.lot||'').trim()) }))
     .filter(r=>r.qty>0)

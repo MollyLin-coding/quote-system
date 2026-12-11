@@ -328,6 +328,7 @@ function buildVerifyModal(hdrLot){
    設計主軸：資料全部從這張驗收單帶，使用者不必重打；方向給聰明預設，她只要確認。 */
 function vfStorageBlockHtml(d){
   if(!d||!d.storage) return '';
+  if(typeof ST_READONLY!=='undefined' && ST_READONLY) return `<div class="vf-st" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--bd);border-radius:8px;font-size:12px;color:var(--ink3)">🏬 寄倉改在廠務 APP 記：出貨時勾「入客戶寄倉」，客戶來領到「成品庫存 → 客戶寄倉」按提領（2026-12-11 起）。</div>`;
   /* 聰明預設：這個客戶寄倉還有庫存 → 這次多半是「客戶來提貨」；沒有庫存 → 多半是「做好先入倉」 */
   /* 2026-09-01 複檢：原本看的是「這位客戶所有酒款的總餘額」，所以只要客戶那邊還剩別支酒 3 瓶，
      這次新做好的 600 瓶就會被預設成「提領」，沒注意直接按下去，寄倉帳就差了 1200 瓶。

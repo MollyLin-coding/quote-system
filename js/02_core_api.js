@@ -148,7 +148,8 @@ if(FX_MODE){   // 頁面最上方標示：現在存的是廠務（沙盒／正�
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _fxBar); else _fxBar();
 }   // 廠務模式：讀取不合併成 batch（batch 只有 Apps Script 有）
 const FX_ROUTE = { getQuotes:'qsGetQuotes', getQuoteById:'qsGetQuoteById', createQuote:'qsCreateQuote', updateQuote:'qsUpdateQuote',
-  deleteQuote:'qsDeleteQuote', listCustomQuotes:'qsListCustomQuotes', saveCustomQuote:'qsSaveCustomQuote', deleteCustomQuote:'qsDeleteCustomQuote' };
+  deleteQuote:'qsDeleteQuote', listCustomQuotes:'qsListCustomQuotes', saveCustomQuote:'qsSaveCustomQuote', deleteCustomQuote:'qsDeleteCustomQuote',
+  getStorageData:'stList' };   // 2026-12-11 階段 3 第 3 步：寄倉帳讀廠務
 // 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報紀錄改存廠務（12/11 10:4x 正式上線，沙盒、正式都走廠務）
 const FX_VF_ON = !!FX_MODE;
 const FX_ROUTE_VF = {
@@ -156,7 +157,8 @@ const FX_ROUTE_VF = {
   getVerifications:'qsGetVerifications', updateVerificationStatus:'qsUpdateVerificationStatus', addVerification:'qsAddVerification', deleteVerification:'qsDeleteVerification' };
 const FX_BLOCK = { factoryPushOrder:'廠務模式：請回廠務 APP 用「轉成訂單」', replaceQuote:'廠務模式不支援「取代舊單」',
   updateOrderStatus:'廠務模式：訂單進度請在廠務 APP 更新', syncCalendarNow:'廠務模式：行事曆同步請在報價系統原頁面操作',
-  addShipment:'廠務模式：出貨請在廠務 APP 登記', updateShipment:'廠務模式：出貨請在廠務 APP 修改', deleteShipment:'廠務模式：出貨請在廠務 APP 修改' };
+  addShipment:'廠務模式：出貨請在廠務 APP 登記', updateShipment:'廠務模式：出貨請在廠務 APP 修改', deleteShipment:'廠務模式：出貨請在廠務 APP 修改',
+  addStorageMove:'寄倉進出請在廠務 APP 記', addStorageMoves:'寄倉進出請在廠務 APP 記', deleteStorageMove:'寄倉進出請在廠務 APP 記' };
 async function fxPost(body){
   if(!FX_MODE.token) throw new Error('沒有廠務登入：請從廠務 APP 的「報價單」分頁開啟');
   const ctrl = new AbortController(); const timer = setTimeout(()=>ctrl.abort(), 30000);
