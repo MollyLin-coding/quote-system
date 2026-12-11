@@ -195,17 +195,20 @@ async function openVerifyForm(no, opts){
       if(_left.length) toast(`⚠ 有 ${_left.length} 款寄倉品項在報價單 ${no} 找不到對應品項（${_left.map(x=>x.name).join('、')}），這幾款不會印在驗收單上，請回寄倉頁單獨登記`,'err');
     }
     if(_fs && Array.isArray(_fs.items)){
+      /* 廠務出貨只記酒名（沒有容量）：同一款酒報價單上有兩種容量時，依報價單順序、照各列還沒出的數量（訂購－已出貨）分，
+         分不完的放到最後一列；有容量的只分給同容量的列。全部列先歸零，這次沒出的款就是 0。 */
       const _nm=v=>String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,''), _vl=v=>_nm(v).replace(/ml$/,'');
-      const _left=_fs.items.map(it=>Object.assign({}, it));
-      VERIFY_DATA.rows.forEach(r=>{
-        let i=_left.findIndex(it=>_nm(it.name)===_nm(r.name) && _vl(it.vol)===_vl(r.vol));
-        if(i<0) i=_left.findIndex(it=>_nm(it.name)===_nm(r.name));
-        if(i<0){ r.thisShip=0; return; }
-        const it=_left.splice(i,1)[0];
-        r.thisShip=parseFloat(it.qty)||0;
-        if(it.lot && !String(r.lot||'').trim()) r.lot=String(it.lot);
+      VERIFY_DATA.rows.forEach(r=>{ r.thisShip=0; });
+      const _miss=[].concat(_fs.missing||[]);
+      _fs.items.forEach(it=>{
+        const rows=VERIFY_DATA.rows.filter(r=>_nm(r.name)===_nm(it.name) && (!it.vol || _vl(r.vol)===_vl(it.vol)));
+        if(!rows.length){ _miss.push(it.name+(it.vol?(' '+it.vol+'ml'):'')); return; }
+        let left=parseFloat(it.qty)||0;
+        rows.forEach((r,i)=>{ if(left<=0) return; const room=Math.max(0,(parseFloat(r.ordered)||0)-(parseFloat(r.shipped)||0)-(parseFloat(r.thisShip)||0));
+          const take=(i===rows.length-1)?left:Math.min(room,left); r.thisShip=(parseFloat(r.thisShip)||0)+take; left-=take; });
+        rows.forEach(r=>{ if(it.lot && !String(r.lot||'').trim() && (parseFloat(r.thisShip)||0)>0) r.lot=String(it.lot); });
       });
-      if(_left.length || (_fs.missing&&_fs.missing.length)) toast(`⚠ 這次出貨有 ${_left.length+((_fs.missing||[]).length)} 款在報價單 ${no} 找不到對應品項（${_left.map(x=>x.name).concat(_fs.missing||[]).join('、')}），不會印在驗收單上，請核對`,'err');
+      if(_miss.length) toast(`⚠ 這次出貨有 ${_miss.length} 款在報價單 ${no} 找不到對應品項（${_miss.join('、')}），不會印在驗收單上，請核對`,'err');
     }
     buildVerifyModal(_hdrLot);
     document.getElementById('vf-overlay').style.display='flex';
