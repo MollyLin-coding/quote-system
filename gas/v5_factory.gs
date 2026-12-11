@@ -2039,11 +2039,14 @@ function qsOrdQuoteOfRow_(sheet, headers, id) {
   return r ? String(r.quote_no || '') : '';
 }
 // 2026-12-10 階段 3 第 1 步：報價單改在廠務 APP 開單、改單、轉訂單（報價系統只留查舊單），這裡的新增／修改／刪除一律擋下，避免兩邊各發一個單號
-var QS_QUOTE_LOCK_ACTIONS = ['createQuote', 'updateQuote', 'deleteQuote', 'saveCustomQuote', 'deleteCustomQuote', 'replaceQuote', 'factoryImportOne', 'factoryPushOrder'];
+var QS_QUOTE_LOCK_ACTIONS = ['createQuote', 'updateQuote', 'deleteQuote', 'saveCustomQuote', 'deleteCustomQuote', 'replaceQuote', 'factoryImportOne', 'factoryPushOrder',
+  // 2026-12-11 階段 3 第 2 步：驗收單留底、客戶回報改存廠務
+  'saveVerifyForm', 'replaceVerifyForm', 'deleteVerifyForm', 'addVerification', 'updateVerificationStatus', 'deleteVerification'];
 var QS_QUOTE_LOCK_MSG = '報價單已改在廠務 APP 開單、改單（2026-12-10 起），報價系統只能查看舊單。請到廠務 APP「報價單」分頁操作。';
+var QS_VERIFY_LOCK_MSG = '驗收單已改在廠務 APP 開（2026-12-11 起）：在訂單的出貨紀錄按「🧾 驗收單」，或從廠務「報價單」分頁打開表單。報價系統只能查看舊的驗收單。';
 function qsOrdLockCheck_(action, params) {
   var p = params || {};
-  if (QS_QUOTE_LOCK_ACTIONS.indexOf(action) >= 0) return QS_QUOTE_LOCK_MSG;
+  if (QS_QUOTE_LOCK_ACTIONS.indexOf(action) >= 0) return /Verif/.test(action) ? QS_VERIFY_LOCK_MSG : QS_QUOTE_LOCK_MSG;
   if (action === 'factorySync') return '「同步廠務」已停用：2026-12-10 起訂單金流以廠務為主，不再把廠務狀態抄回報價系統。';
   var q = '';
   if (action === 'updateOrderStatus' || action === 'addShipment' || action === 'addInvoice' || action === 'saveInvoicePhotos') q = p.quote_no || p.quoteNo;

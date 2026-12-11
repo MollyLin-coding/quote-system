@@ -59,7 +59,22 @@ function getOrCreateVerifySheet_() {
 }
 
 // ---- 依單號查報價單（客戶名 / 品名清單）----
+/* 2026-12-11 階段 3 第 2 步（Molly 12/11）：報價單、驗收單留底、客戶回報都改存廠務。
+   回報頁（這支 doGet）和紙本 QR 不變，但查客戶名／品名、存回報一律經轉接問廠務（extVerify）。照片照舊存雲端硬碟。 */
+var VERIFY_FX_CACHE_ = {};
+function verifyFxInfo_(no) {
+  var key = String(no || '').trim();
+  if (VERIFY_FX_CACHE_[key]) return VERIFY_FX_CACHE_[key];
+  var r = fxCall_('extVerify', { op: 'info', no: key });
+  if (!r || !r.ok) throw new Error('讀不到單號資料（廠務）：' + ((r && r.error) || '無回應'));
+  VERIFY_FX_CACHE_[key] = r;
+  return r;
+}
 function verifyFindQuoteRow_(no) {
+  var fx = verifyFxInfo_(no);
+  return fx.found ? { client: fx.client || '' } : null;
+}
+function verifyFindQuoteRowSheet_(no) {   // 舊：查報價系統試算表（2026-12-11 起不用，留著對照）
   resolveColMaps_();
   var ss = ssApp_();
   var sh = ss.getSheetByName(SHEET_MAIN);
@@ -80,6 +95,10 @@ function verifyFindQuoteRow_(no) {
   return null;
 }
 function verifyGetItemNames_(no) {
+  var fx = verifyFxInfo_(no);
+  return fx.found ? (fx.items || []) : [];
+}
+function verifyGetItemNamesSheet_(no) {   // 舊：查報價系統試算表（2026-12-11 起不用，留著對照）
   resolveColMaps_();
   var ss = ssApp_();
   var sh = ss.getSheetByName(SHEET_ITEMS);
@@ -191,7 +210,8 @@ function handleSubmitVerification_(params) {
     reporter: verifyClean_(params.reporter, 60),
     status: isOk ? '已驗收' : '待處理'
   };
-  verifyAppendRecord_(rec);
+  var fr = fxCall_('extVerify', { op: 'submit', id: rec.id, no: rec.no, lot: rec.lot, type: rec.type, item: rec.item, desc: rec.desc, photos: rec.photos, reporter: rec.reporter });
+  if (!fr || !fr.ok) return { ok: false, error: '回報沒有存到，請稍後再試一次（' + ((fr && fr.error) || '無回應') + '）' };
   return { ok: true, id: id };
 }
 
