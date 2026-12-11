@@ -816,7 +816,7 @@ function handleRequest_(e) {
       // ===== v4 客戶寄倉（實作在 v4_storage.gs）=====
       case 'getStorageData':
         requireAuth_(params);
-        return jsonResponse_(handleGetStorageData_(params));
+        return jsonResponse_(verifyFxForward_('stList', params));   // 2026-12-11 階段 3 第 3 步：寄倉帳讀廠務（原 handleGetStorageData_ 留著不用）
       case 'addStorageMove':
         requireAuth_(params);
         return jsonResponse_(handleAddStorageMove_(params));
